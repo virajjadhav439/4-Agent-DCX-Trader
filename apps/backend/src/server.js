@@ -327,7 +327,7 @@ async function runRealCycle() {
       outcome,
       candles: m15.slice(-36),
       updatedAt: new Date().toISOString(),
-      macroMeta: typeof macroBundle !== "undefined" ? (macroBundle?.macroMeta ?? null) : null,
+      macroMeta: newsBundle?.macroMeta ?? null,
       candleMeta: (() => {
         const arr = Array.isArray(m15) ? m15 : [];
         const last = arr.length ? arr[arr.length - 1] : null;
