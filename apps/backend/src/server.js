@@ -391,7 +391,16 @@ setInterval(async () => {
           const posList = await (typeof fetchActivePositions === "function" ? fetchActivePositions() : Promise.resolve([])).catch(() => []);
           const openPos = Array.isArray(posList) ? posList.filter((p) => Number(p?.active_pos ?? p?.position_size ?? p?.size ?? 0) !== 0) : [];
           state.real.positions = openPos;
-          const floatPnl = openPos.reduce((acc, p) => acc + Number(p?.unrealized_pnl ?? p?.pnl ?? p?.floating_pnl ?? 0), 0);
+          const floatPnl = openPos.reduce((acc, pos) => {
+  const direct = Number(pos?.unrealized_pnl ?? pos?.pnl ?? pos?.floating_pnl);
+  if (Number.isFinite(direct) && direct !== 0) return acc + direct;
+  const qty = Number(pos?.active_pos ?? pos?.size ?? 0);
+  const avg = Number(pos?.avg_price ?? pos?.entry_price ?? 0);
+  const mark = Number(pos?.mark_price ?? pos?.last_price ?? avg);
+  const fx = Number(pos?.settlement_currency_avg_price ?? pos?.conversion_price ?? 106);
+  if (!qty || !avg || !mark) return acc;
+  return acc + ((mark - avg) * qty * fx);
+}, 0);
           state.real.floatingPnl = Number(floatPnl.toFixed(2));
           const pnl = Number(state.real.floatingPnl ?? 0);
           state.real.equity = Number((bal + (Number.isFinite(pnl) ? pnl : 0)).toFixed(2));
