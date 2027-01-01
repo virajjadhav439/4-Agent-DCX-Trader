@@ -388,6 +388,8 @@ setInterval(async () => {
         const bal = Number(inr.balance ?? inr.available_balance ?? 0);
         if (Number.isFinite(bal) && bal >= 0) {
           state.real.balance = bal;
+          const pnl = Number(state.real.floatingPnl ?? state.real.unrealizedPnl ?? 0);
+          state.real.equity = Number((bal + (Number.isFinite(pnl) ? pnl : 0)).toFixed(2));
           if (typeof io !== "undefined" && io?.emit) io.emit("state", state);
         }
       }
