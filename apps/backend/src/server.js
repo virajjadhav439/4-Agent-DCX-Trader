@@ -391,19 +391,31 @@ setInterval(async () => {
           const posList = await (typeof fetchActivePositions === "function" ? fetchActivePositions() : Promise.resolve([])).catch(() => []);
           const openPos = Array.isArray(posList) ? posList.filter((p) => Number(p?.active_pos ?? p?.position_size ?? p?.size ?? 0) !== 0) : [];
           state.real.positions = openPos;
+          const liveTick = await (typeof fetchPublicTicker === "function" ? fetchPublicTicker() : Promise.resolve(null)).catch(() => null);
+          const liveBid = Number(liveTick?.bid || liveTick?.last_price || liveTick?.price || 0);
+          let lockedMarginInr = 0;
           const floatPnl = openPos.reduce((acc, pos) => {
-  const direct = Number(pos?.unrealized_pnl ?? pos?.pnl ?? pos?.floating_pnl);
-  if (Number.isFinite(direct) && direct !== 0) return acc + direct;
-  const qty = Number(pos?.active_pos ?? pos?.size ?? 0);
-  const avg = Number(pos?.avg_price ?? pos?.entry_price ?? 0);
-  const mark = Number(pos?.mark_price ?? pos?.last_price ?? avg);
-  const fx = Number(pos?.settlement_currency_avg_price ?? pos?.conversion_price ?? 106);
-  if (!qty || !avg || !mark) return acc;
-  return acc + ((mark - avg) * qty * fx);
-}, 0);
+            const qty = Number(pos?.active_pos ?? pos?.size ?? 0);
+            const avg = Number(pos?.avg_price ?? pos?.entry_price ?? 0);
+            const fx = Number(pos?.settlement_currency_avg_price ?? pos?.conversion_price ?? 106);
+            const lockedRaw = Number(pos?.locked_user_margin ?? pos?.locked_margin ?? 0);
+            if (Number.isFinite(lockedRaw) && lockedRaw > 0) lockedMarginInr += lockedRaw * fx;
+            const mark = liveBid > 0 ? liveBid : Number(pos?.mark_price ?? pos?.last_price ?? avg);
+            if (!qty || !avg || !mark) return acc;
+            return acc + ((mark - avg) * qty * fx);
+          }, 0);
+          const todayKey = new Date().toISOString().slice(0, 10);
+          if (!state.real._pnlDay || state.real._pnlDay !== todayKey) {
+            state.real._pnlDay = todayKey;
+            state.real._dayStartEquity = Number((bal + lockedMarginInr).toFixed(2));
+          }
           state.real.floatingPnl = Number(floatPnl.toFixed(2));
           const pnl = Number(state.real.floatingPnl ?? 0);
-          state.real.equity = Number((bal + (Number.isFinite(pnl) ? pnl : 0)).toFixed(2));
+          state.real.equity = Number((bal + lockedMarginInr + (Number.isFinite(pnl) ? pnl : 0)).toFixed(2));
+          if (Number.isFinite(state.real._dayStartEquity) && state.real._dayStartEquity > 0) {
+            const realizedToday = Number(((bal + lockedMarginInr) - state.real._dayStartEquity).toFixed(2));
+            state.real.realizedPnlToday = realizedToday;
+          }
           if (typeof io !== "undefined" && io?.emit) io.emit("state", state);
         }
       }
