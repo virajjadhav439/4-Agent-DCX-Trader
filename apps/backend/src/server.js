@@ -229,7 +229,7 @@ async function runRealCycle() {
     state.activeStage = "news";
     emitState();
     const mktGate = isGoldMarketClosed();
-    const nyGate = isInExcludedNySession(new Date(), state.sessionHours);
+    const nyGate = isInExcludedNySession(new Date(), state.sessionHours || { excludeNySession: true, nyStartUtc: 12, nyEndUtc: 20 });
     if (mktGate.closed || nyGate.excluded) {
       const gateReason = mktGate.closed ? `MARKET_CLOSED: ${mktGate.reason}` : `SESSION_EXCLUDED: ${nyGate.reason}`;
       log("info", `[scan] Skipped (${gateReason})`);
@@ -363,12 +363,13 @@ app.get("/api/trades.csv", (_req, res) => {
 
 app.post("/api/control/hours", (req, res) => {
   const b = req.body || {};
+  const cur = state.sessionHours || { excludeNySession: true, nyStartUtc: 12, nyEndUtc: 20 };
   state.sessionHours = {
-    excludeNySession: typeof b.excludeNySession === "boolean" ? b.excludeNySession : state.sessionHours.excludeNySession,
-    nyStartUtc: Number.isFinite(Number(b.nyStartUtc)) ? Number(b.nyStartUtc) : state.sessionHours.nyStartUtc,
-    nyEndUtc: Number.isFinite(Number(b.nyEndUtc)) ? Number(b.nyEndUtc) : state.sessionHours.nyEndUtc
+    excludeNySession: typeof b.excludeNySession === "boolean" ? b.excludeNySession : cur.excludeNySession,
+    nyStartUtc: Number.isFinite(Number(b.nyStartUtc)) ? Number(b.nyStartUtc) : cur.nyStartUtc,
+    nyEndUtc: Number.isFinite(Number(b.nyEndUtc)) ? Number(b.nyEndUtc) : cur.nyEndUtc
   };
-  log("info", `[hours] excludeNySession=${state.sessionHours.excludeNySession} (${state.sessionHours.nyStartUtc}:00-${state.sessionHours.nyEndUtc}:00 UTC)`);
+  log("info", `[hours] excludeNySession=${cur.excludeNySession} (${cur.nyStartUtc}:00-${cur.nyEndUtc}:00 UTC)`);
   broadcastState?.();
   res.json({ ok: true, sessionHours: state.sessionHours });
 });
