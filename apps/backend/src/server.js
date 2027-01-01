@@ -375,6 +375,7 @@ async function runRealCycle() {
         }
       }
     }
+  }
 
     state.real.brief = {
       symbol: config.canonicalSymbol,
