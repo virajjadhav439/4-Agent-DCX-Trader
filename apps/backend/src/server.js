@@ -372,7 +372,7 @@ async function runRealCycle() {
         outcome = exec.status;
         if (exec.status === "FILLED") {
           sendTelegramMessage(formatEntryAlert({ side: techRes.setup, pair: config.coindcxPair, entry: techRes.entry, sl: techRes.sl, tp: techRes.tp, confidence: techRes.confidence }
-        }));
+        ))}));
         }
       }
     }
