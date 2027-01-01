@@ -342,7 +342,6 @@ export async function closePositionMarket(positionIdOrOpts = {}) {
     order_type: "market_order",
     total_quantity: closeQty,
     leverage: Number(pos.leverage || config.leverage || 100),
-    reduce_only: true,
     margin_currency_short_name: pos.margin_currency_short_name || "INR"
   };
 
