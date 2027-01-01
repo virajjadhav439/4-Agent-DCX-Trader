@@ -146,7 +146,9 @@ export async function waitForPosition(pair = config.coindcxPair, timeoutMs = 800
   return { pos: null, posMs: Date.now() - start };
 }
 
-export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty, leverage, guards }) {
+export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty, leverage, marginPct = 10, balanceInr = 0, usdInr = 108, guards }) {
+  const MAX_MARGIN_PCT_CAP = Number(guards?.maxMarginPct || marginPct || 10);
+  const lev = Number(leverage || 100);
   const isLong = String(side || "").toUpperCase() === "LONG";
   const entrySide = isLong ? "buy" : "sell";
   const exitSide = isLong ? "sell" : "buy";
@@ -167,11 +169,23 @@ export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty,
   };
 
   // 2. Stop-Market SL (guaranteed trigger on fast spikes)
+  const entryFill = Array.isArray(entryRes) ? entryRes[0] : entryRes;
+  const fillPrice = Number(entryFill?.avg_price || entryFill?.price || entryPrice || 0);
+  const effectiveQty = Number(entryFill?.total_quantity || totalQty || 0);
+  const notionalInr = fillPrice * effectiveQty * usdInr;
+  const estMarginInr = lev > 0 ? notionalInr / lev : notionalInr;
+  if (balanceInr > 0 && estMarginInr > balanceInr * (MAX_MARGIN_PCT_CAP / 100) * 1.15) {
+    return { ok: false, blocked: true, reason: `Margin ${estMarginInr.toFixed(2)} INR exceeds ${MAX_MARGIN_PCT_CAP}% cap`, entryRes };
+  }
+  const slOffset = Math.max(2, Math.abs(Number(entryPrice || fillPrice) - Number(sl || fillPrice)));
+  const tpOffset = Math.max(4, Math.abs(Number(tp || fillPrice) - Number(entryPrice || fillPrice)));
+  const safeSl = isLong ? Number((fillPrice - slOffset).toFixed(2)) : Number((fillPrice + slOffset).toFixed(2));
+  const safeTp = isLong ? Number((fillPrice + tpOffset).toFixed(2)) : Number((fillPrice - tpOffset).toFixed(2));
   const slOrder = {
     side: exitSide,
     pair,
     order_type: "stop_market",
-    stop_price: Number(Number(sl).toFixed(2)),
+    stop_price: safeSl,
     total_quantity: qty,
     leverage: Number(leverage || 10),
     reduce_only: true,
@@ -183,7 +197,7 @@ export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty,
     side: exitSide,
     pair,
     order_type: "limit_order",
-    price: Number(Number(tp).toFixed(2)),
+    price: safeTp,
     total_quantity: qty,
     leverage: Number(leverage || 10),
     reduce_only: true,
