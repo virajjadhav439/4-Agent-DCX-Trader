@@ -305,3 +305,46 @@ export async function fetchFuturesCandles(interval = "15m", limit = 300, pair = 
   })).filter((c) => c.t > 0 && c.c > 0);
   return closed.slice(-limit);
 }
+
+export async function closePositionMarket(positionIdOrOpts = {}) {
+  const opts = typeof positionIdOrOpts === "string"
+    ? { positionId: positionIdOrOpts, fraction: 1 }
+    : (positionIdOrOpts || {});
+  const fraction = Math.min(Math.max(Number(opts.fraction ?? 1), 0.1), 1);
+  const targetPair = String(opts.pair || config.coindcxPair || "B-XAU_USDT");
+
+  const raw = await fetchActivePositions().catch(() => []);
+  const list = Array.isArray(raw) ? raw : (raw?.positions || raw?.data || []);
+  const pos = list.find((item) => {
+    const qty = Number(item?.active_pos ?? item?.size ?? 0);
+    if (Math.abs(qty) === 0) return false;
+    if (opts.positionId && (item?.id === opts.positionId || item?.position_id === opts.positionId)) return true;
+    return String(item?.pair || "").includes(targetPair);
+  });
+
+  if (!pos) {
+    return { ok: false, reason: "NO_OPEN_POSITION" };
+  }
+
+  const activeQty = Number(pos.active_pos ?? pos.size ?? 0);
+  const absQty = Math.abs(activeQty);
+  const closeQty = fraction >= 1
+    ? Number(absQty.toFixed(4))
+    : Number((Math.floor(absQty * fraction * 1000) / 1000).toFixed(4));
+
+  if (closeQty <= 0) {
+    return { ok: false, reason: "CLOSE_QTY_ZERO" };
+  }
+
+  const order = {
+    side: activeQty > 0 ? "sell" : "buy",
+    pair: pos.pair || targetPair,
+    order_type: "market_order",
+    total_quantity: closeQty,
+    leverage: Number(pos.leverage || config.leverage || 100),
+    reduce_only: true,
+    margin_currency_short_name: pos.margin_currency_short_name || "INR"
+  };
+
+  return dcxPost("/exchange/v1/derivatives/futures/orders/create", { order });
+}
