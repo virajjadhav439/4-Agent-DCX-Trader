@@ -76,7 +76,75 @@ export function generateSyntheticCandles(count = 80, startPrice = 2645, stepMs =
   return out;
 }
 
-export function analyzeMarket(m15Candles, d1Candles) {
+
+function detectStructureAndFvgs(candles, lookback = 3) {
+  const arr = Array.isArray(candles) ? candles.slice(-160) : [];
+  if (arr.length < lookback * 2 + 5) {
+    return { trend: "RANGE", lastEvent: "NONE", bosCount: 0, chochCount: 0, lastSwingHigh: null, lastSwingLow: null, fvgs: [] };
+  }
+  const swings = [];
+  for (let i = lookback; i < arr.length - lookback; i++) {
+    const cur = arr[i];
+    let isHigh = true, isLow = true;
+    for (let j = i - lookback; j <= i + lookback; j++) {
+      if (j === i) continue;
+      if (arr[j].h >= cur.h) isHigh = false;
+      if (arr[j].l <= cur.l) isLow = false;
+    }
+    if (isHigh) swings.push({ type: "H", price: cur.h, idx: i });
+    if (isLow) swings.push({ type: "L", price: cur.l, idx: i });
+  }
+
+  let trend = "RANGE";
+  let lastEvent = "NONE";
+  let bosCount = 0;
+  let chochCount = 0;
+  let lastHigh = null;
+  let lastLow = null;
+
+  for (const s of swings) {
+    if (s.type === "H") {
+      if (lastHigh !== null) {
+        const prevClose = arr[Math.min(arr.length - 1, s.idx + 1)]?.c ?? s.price;
+        if (prevClose > lastHigh) {
+          if (trend === "BEARISH") { lastEvent = "BULL_CHOCH"; chochCount++; trend = "BULLISH"; }
+          else { lastEvent = "BULL_BOS"; bosCount++; trend = "BULLISH"; }
+        }
+      }
+      lastHigh = s.price;
+    } else {
+      if (lastLow !== null) {
+        const prevClose = arr[Math.min(arr.length - 1, s.idx + 1)]?.c ?? s.price;
+        if (prevClose < lastLow) {
+          if (trend === "BULLISH") { lastEvent = "BEAR_CHOCH"; chochCount++; trend = "BEARISH"; }
+          else { lastEvent = "BEAR_BOS"; bosCount++; trend = "BEARISH"; }
+        }
+      }
+      lastLow = s.price;
+    }
+  }
+
+  const fvgs = [];
+  for (let i = 2; i < arr.length; i++) {
+    const c0 = arr[i - 2], c2 = arr[i];
+    if (c2.l > c0.h) fvgs.push({ dir: "BULL", low: c0.h, high: c2.l, idx: i });
+    else if (c2.h < c0.l) fvgs.push({ dir: "BEAR", low: c2.h, high: c0.l, idx: i });
+  }
+
+  return {
+    trend,
+    lastEvent,
+    bosCount,
+    chochCount,
+    lastSwingHigh: lastHigh,
+    lastSwingLow: lastLow,
+    fvgs: fvgs.slice(-5)
+  };
+}
+
+export function analyzeMarket(m15Candles, d1Candles, h1Candles = []) {
+  const m15Structure = detectStructureAndFvgs(m15Candles, 3);
+  const h1Structure = detectStructureAndFvgs(h1Candles.length ? h1Candles : d1Candles, 2);
   const m15 = m15Candles.slice(-300);
   const d1 = d1Candles.slice(-100);
   const closes = m15.map((x) => x.c);
@@ -95,6 +163,7 @@ export function analyzeMarket(m15Candles, d1Candles) {
     atr14: atr14(m15),
     dailySma20: sma(dCloses, 20),
     nearestSupport,
+    structure: { m15: m15Structure, h1: h1Structure },
     nearestResistance,
     swings,
     m15Payload: m15.slice(-50),

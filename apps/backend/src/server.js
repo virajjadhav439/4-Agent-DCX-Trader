@@ -116,7 +116,8 @@ async function runSimulationCycle() {
   emitState();
   const m15 = generateSyntheticCandles(80, 2642);
   const d1 = generateSyntheticCandles(30, 2620, 86400000);
-  const analysis = analyzeMarket(m15, d1);
+  const h1Candles = await fetchFuturesCandles("1h", 120).catch(() => []);
+    const analysis = analyzeMarket(m15, d1, h1Candles);
 
   state.activeStage = "technical";
   emitState();
@@ -299,7 +300,12 @@ async function runRealCycle() {
       ).catch(() => ({ decision: "SKIP", reason: "Risk agent unavailable" }));
       decision = riskRes.decision || "SKIP";
 
-      if ((state.mode === "live" || state.mode === "demo") && state.tradingEnabled && decision === "OPEN") {
+      const hasOpenPosition = Array.isArray(positions) && positions.some((p) => Number(p?.active_pos ?? p?.position_size ?? p?.size ?? 0) !== 0);
+      if (hasOpenPosition) {
+        decision = "KEEP";
+        outcome = "POSITION_ALREADY_OPEN";
+        log("info", "[scan] Skipping new entry — open B-XAU_USDT position already exists");
+      } else if ((state.mode === "live" || state.mode === "demo") && state.tradingEnabled && decision === "OPEN") {
         state.activeStage = "execution";
         emitState();
         const exec = await executeTwoLayerEntry({
