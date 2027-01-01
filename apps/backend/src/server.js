@@ -226,12 +226,17 @@ async function runRealCycle() {
 
     state.activeStage = "news";
     emitState();
+    const newsBundle = await fetchMacroNewsBundle().catch(() => ({
+      unavailable: true,
+      forexFactory: { status: "unavailable" },
+      fred: { status: "unavailable" },
+      headlines: { status: "unavailable" }
+    }));
     const newsRes = await callDeepSeekJson(
       "You are Agent 1 (News Analyst) for XAUUSD Gold. Return strict JSON: {\"bias\":\"BULLISH|BEARISH|NEUTRAL\",\"reason\":\"short string\"}",
       { symbol: "XAUUSD", macro: newsBundle }
     ).catch((e) => ({ bias: "NEUTRAL", reason: `Unavailable: ${e.message}` }));
 
-    const newsBundle = await fetchMacroNewsBundle().catch(() => ({ unavailable: true, forexFactory: { status: "unavailable" }, fred: { status: "unavailable" }, headlines: { status: "unavailable" } }));
     const m15 = await fetchFuturesCandles("15m", 300).catch(() => generateSyntheticCandles(80, ticker.bid));
     const d1 = await fetchFuturesCandles("1d", 100).catch(() => generateSyntheticCandles(30, ticker.bid, 86400000));
     const analysis = analyzeMarket(m15, d1);
