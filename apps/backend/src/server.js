@@ -307,6 +307,21 @@ async function runRealCycle() {
         outcome = "POSITION_ALREADY_OPEN";
         log("info", "[scan] Skipping new entry — open B-XAU_USDT position already exists");
       } else if ((state.mode === "live" || state.mode === "demo") && state.tradingEnabled && decision === "OPEN") {
+        // Hard-coded risk cap: 10% isolated margin, max -25% ROE loss on margin (2.5% total balance)
+        const MAX_MARGIN_PCT = 0.10;
+        const MAX_ROE_LOSS_PCT = 0.25;
+        const entryPx = Number(techRes.entry || ticker.bid);
+        const lev = Number(config.leverage || 1);
+        const maxPriceMovePct = MAX_ROE_LOSS_PCT / Math.max(1, lev);
+        const maxSlDist = entryPx * maxPriceMovePct;
+        const isLong = techRes.setup === "LONG";
+        const hardSl = isLong ? entryPx - maxSlDist : entryPx + maxSlDist;
+        const rawSl = Number(techRes.sl);
+        const cappedSl = Number.isFinite(rawSl)
+          ? (isLong ? Math.max(rawSl, hardSl) : Math.min(rawSl, hardSl))
+          : hardSl;
+        techRes.sl = Number(cappedSl.toFixed(2));
+        log("info", `[risk-cap] 10% margin (${(state.real.balance * MAX_MARGIN_PCT).toFixed(2)}) | max -25% ROE SL clamped to ${techRes.sl}`);
         state.activeStage = "execution";
         emitState();
         const exec = await executeTwoLayerEntry({
