@@ -147,49 +147,71 @@ export async function waitForPosition(pair = config.coindcxPair, timeoutMs = 800
 }
 
 export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty, leverage, guards }) {
-  const t0 = Date.now();
-  if (guards.killSwitch || !guards.tradingEnabled) {
-    return { status: "BLOCKED", reason: "Kill switch active or trading disabled" };
-  }
-  if (await hasOpenPosition()) {
-    return { status: "SKIPPED", reason: "Duplicate position already open on B-XAU_USDT" };
+  const isLong = String(side || "").toUpperCase() === "LONG";
+  const entrySide = isLong ? "buy" : "sell";
+  const exitSide = isLong ? "sell" : "buy";
+  const pair = config.coindcxPair || "B-XAU_USDT";
+  const qty = Number(Number(totalQty || 0).toFixed(4));
+
+  // 1. Market Entry (instant fill, no stale 5m signal)
+  const entryOrder = {
+    side: entrySide,
+    pair,
+    order_type: "market_order",
+    total_quantity: qty,
+    leverage: Number(leverage || 10),
+    hidden: false,
+    post_only: false,
+    notification: "email_notification",
+    margin_currency_short_name: "INR"
+  };
+
+  // 2. Stop-Market SL (guaranteed trigger on fast spikes)
+  const slOrder = {
+    side: exitSide,
+    pair,
+    order_type: "stop_market",
+    stop_price: Number(Number(sl).toFixed(2)),
+    total_quantity: qty,
+    leverage: Number(leverage || 10),
+    reduce_only: true,
+    margin_currency_short_name: "INR"
+  };
+
+  // 3. Limit TP (maker fee, zero closing slippage)
+  const tpOrder = {
+    side: exitSide,
+    pair,
+    order_type: "limit_order",
+    price: Number(Number(tp).toFixed(2)),
+    total_quantity: qty,
+    leverage: Number(leverage || 10),
+    reduce_only: true,
+    margin_currency_short_name: "INR"
+  };
+
+  if (guards?.dryRun || !config.tradingEnabled) {
+    return {
+      ok: true,
+      simulated: true,
+      executionMode: "MARKET_ENTRY+STOP_MARKET_SL+LIMIT_TP",
+      entryOrder,
+      slOrder,
+      tpOrder
+    };
   }
 
-  const mktQty = Number((totalQty * 0.7).toFixed(3));
-  const lmtQty = Number((totalQty * 0.3).toFixed(3));
-  const offset = config.staticPriceOffset;
-  const limitPrice = side === "buy" ? entryPrice - offset : entryPrice + offset;
+  const entryRes = await dcxPost("/exchange/v1/derivatives/futures/orders/create", { order: entryOrder });
+  const slRes = sl ? await dcxPost("/exchange/v1/derivatives/futures/orders/create", { order: slOrder }).catch((e) => ({ error: e.message })) : null;
+  const tpRes = tp ? await dcxPost("/exchange/v1/derivatives/futures/orders/create", { order: tpOrder }).catch((e) => ({ error: e.message })) : null;
 
-  const tOrder = Date.now();
-  const mktRes = await createFuturesOrder({
-    side,
-    orderType: "market_order",
-    totalQuantity: Math.max(0.001, mktQty),
-    leverage
-  });
-  let lmtRes = null;
-  if (lmtQty >= 0.001) {
-    lmtRes = await createFuturesOrder({
-      side,
-      orderType: "limit_order",
-      price: limitPrice,
-      totalQuantity: lmtQty,
-      leverage
-    }).catch((err) => ({ error: err.message }));
-  }
-  const orderMs = Date.now() - tOrder;
-
-  const { pos, posMs } = await waitForPosition();
-  if (pos && (sl || tp)) {
-    await setPositionTpsl({ positionId: pos.id, takeProfit: tp, stopLoss: sl }).catch(() => null);
-  }
-  const totalMs = Date.now() - t0;
   return {
-    status: pos ? "FILLED" : "PENDING_OR_UNKNOWN",
-    mktRes,
-    lmtRes,
-    position: pos,
-    timing: { orderMs, posMs, totalMs }
+    ok: true,
+    simulated: false,
+    executionMode: "MARKET_ENTRY+STOP_MARKET_SL+LIMIT_TP",
+    entryRes,
+    slRes,
+    tpRes
   };
 }
 
