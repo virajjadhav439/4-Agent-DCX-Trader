@@ -210,7 +210,7 @@ async function runRealCycle() {
           ...ticker,
           bid: Number(freshTick.bid),
           ask: Number(freshTick.ask ?? freshTick.bid),
-          timestamp: Number(freshTick.timestamp) > 1e12 ? Number(freshTick.timestamp) : Date.now()
+          timestamp: Date.now(), upstreamTimestamp: Number(freshTick.timestamp) || null
         };
       }
     }
