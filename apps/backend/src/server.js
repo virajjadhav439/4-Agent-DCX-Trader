@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import { Server } from "socket.io";
 import { config } from "./config/index.js";
 import { RingBuffer, BoundedSeenSet, createMemoryWatchdog } from "./utils/memory.js";
+import { acquireFleetLock, releaseFleetLock } from "./utils/fleetLock.js";
 import { analyzeMarket, generateSyntheticCandles } from "./services/analysis.js";
 import { isGoldMarketClosed, isInExcludedNySession, summarizeCandles, appendTradeCsv, getTradesCsvPath } from "./services/guards.js";
 import { callDeepSeekJson, sendTelegramMessage, fetchMacroNewsBundle, formatEntryAlert, startTelegramCommandPoller } from "./services/clients.js";
