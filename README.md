@@ -34,3 +34,4 @@ Isolated from DCX-Standalone-NY (port 4100) and DCX-Copy-Trader-1 (no Python, no
 12. TDZ & Telegram poll fix (2027-01-01): Ordered newsBundle initialization before candle fetch in server.js with safe fallback, and raised Telegram getUpdates timeout headroom.
 13. Re-anchored newsBundle initialization (2027-01-01): Placed fetchMacroNewsBundle() fallback directly ahead of Agent 1 in server.js and re-verified observe scan.
 14. Verified observe cycle completion (2027-01-01): Confirmed [scan] Completed in 34596ms | SKIP | OBSERVE_ONLY with inFlight=False, decisionsThisSession=1, and boundFingerprint=0ddbc1ea-6739-4b1e-acf9-31c58fd88447:INR.
+15. All-in-one patch (2027-01-01): Added Gold weekend market-closed gate, editable NY session exclusion (12:00-20:00 UTC), 7-timeframe MTF candle summaries (1m,5m,15m,1h,4h,1d,1w), logs/trades.csv auto-logging + /api/trades.csv endpoint, and verified all control switches.

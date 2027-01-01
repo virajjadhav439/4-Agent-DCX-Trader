@@ -6,6 +6,7 @@ import { Server } from "socket.io";
 import { config } from "./config/index.js";
 import { RingBuffer, BoundedSeenSet, createMemoryWatchdog } from "./utils/memory.js";
 import { analyzeMarket, generateSyntheticCandles } from "./services/analysis.js";
+import { isGoldMarketClosed, isInExcludedNySession, summarizeCandles, appendTradeCsv, getTradesCsvPath } from "./services/guards.js";
 import { callDeepSeekJson, sendTelegramMessage, fetchMacroNewsBundle, formatEntryAlert, startTelegramCommandPoller } from "./services/clients.js";
 import {
   fetchFuturesWallets,
@@ -52,6 +53,7 @@ const state = {
   mode: config.botMode,
   tradingEnabled: config.tradingEnabled,
   killSwitch: false,
+  sessionHours: { excludeNySession: true, nyStartUtc: 12, nyEndUtc: 20 },
   paused: false,
   schedulerRunning: false,
   intervalMinutes: config.startupIntervalMinutes,
@@ -226,6 +228,22 @@ async function runRealCycle() {
 
     state.activeStage = "news";
     emitState();
+    const mktGate = isGoldMarketClosed();
+    const nyGate = isInExcludedNySession(new Date(), state.sessionHours);
+    if (mktGate.closed || nyGate.excluded) {
+      const gateReason = mktGate.closed ? `MARKET_CLOSED: ${mktGate.reason}` : `SESSION_EXCLUDED: ${nyGate.reason}`;
+      log("info", `[scan] Skipped (${gateReason})`);
+      state.real.brief = { ...(state.real.brief || {}), setup: "WAIT", decision: "SKIP", outcome: gateReason, updatedAt: new Date().toISOString() };
+      return;
+    }
+    const tfList = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
+    const mtfEntries = await Promise.all(
+      tfList.map(async (tf) => {
+        const bars = await fetchFuturesCandles(tf, 60).catch(() => []);
+        return [tf, summarizeCandles(bars)];
+      })
+    );
+    const mtfSummary = Object.fromEntries(mtfEntries);
     const newsBundle = await fetchMacroNewsBundle().catch(() => ({
       unavailable: true,
       forexFactory: { status: "unavailable" },
@@ -234,7 +252,7 @@ async function runRealCycle() {
     }));
     const newsRes = await callDeepSeekJson(
       "You are Agent 1 (News Analyst) for XAUUSD Gold. Return strict JSON: {\"bias\":\"BULLISH|BEARISH|NEUTRAL\",\"reason\":\"short string\"}",
-      { symbol: "XAUUSD", macro: newsBundle }
+      { symbol: "XAUUSD", macro: newsBundle, mtf: mtfSummary }
     ).catch((e) => ({ bias: "NEUTRAL", reason: `Unavailable: ${e.message}` }));
 
     const m15 = await fetchFuturesCandles("15m", 300).catch(() => generateSyntheticCandles(80, ticker.bid));
@@ -339,6 +357,22 @@ createMemoryWatchdog({
 });
 
 // REST Endpoints
+app.get("/api/trades.csv", (_req, res) => {
+  res.download(getTradesCsvPath(), "trades.csv");
+});
+
+app.post("/api/control/hours", (req, res) => {
+  const b = req.body || {};
+  state.sessionHours = {
+    excludeNySession: typeof b.excludeNySession === "boolean" ? b.excludeNySession : state.sessionHours.excludeNySession,
+    nyStartUtc: Number.isFinite(Number(b.nyStartUtc)) ? Number(b.nyStartUtc) : state.sessionHours.nyStartUtc,
+    nyEndUtc: Number.isFinite(Number(b.nyEndUtc)) ? Number(b.nyEndUtc) : state.sessionHours.nyEndUtc
+  };
+  log("info", `[hours] excludeNySession=${state.sessionHours.excludeNySession} (${state.sessionHours.nyStartUtc}:00-${state.sessionHours.nyEndUtc}:00 UTC)`);
+  broadcastState?.();
+  res.json({ ok: true, sessionHours: state.sessionHours });
+});
+
 app.get("/api/state", (req, res) => {
   res.json({ ...state, mongoConnected, recentLogs: logs.paginate(req.query.page, req.query.limit) });
 });
