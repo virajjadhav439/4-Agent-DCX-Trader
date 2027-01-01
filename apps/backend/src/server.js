@@ -6,11 +6,12 @@ import { Server } from "socket.io";
 import { config } from "./config/index.js";
 import { RingBuffer, BoundedSeenSet, createMemoryWatchdog } from "./utils/memory.js";
 import { analyzeMarket, generateSyntheticCandles } from "./services/analysis.js";
-import { callDeepSeekJson, sendTelegramMessage } from "./services/clients.js";
+import { callDeepSeekJson, sendTelegramMessage, fetchMacroNewsBundle, formatEntryAlert, startTelegramCommandPoller } from "./services/clients.js";
 import {
   fetchFuturesWallets,
   fetchActivePositions,
   fetchPublicTicker,
+  fetchFuturesCandles,
   executeTwoLayerEntry,
   closePositionMarket
 } from "./services/coindcx.js";
@@ -23,6 +24,13 @@ const io = new Server(server, {
 
 app.use(cors({ origin: ["http://localhost:5173", "http://127.0.0.1:5173"] }));
 app.use(express.json({ limit: "256kb" }));
+app.use("/api/control", (req, res, next) => {
+  const origin = req.get("origin") || "";
+  if (origin && !origin.startsWith("http://127.0.0.1") && !origin.startsWith("http://localhost")) {
+    return res.status(403).json({ ok: false, error: "Forbidden cross-origin control" });
+  }
+  next();
+});
 
 // Optional MongoDB connection (gracefully runs with bounded in-memory state if offline)
 let mongoConnected = false;
@@ -220,11 +228,12 @@ async function runRealCycle() {
     emitState();
     const newsRes = await callDeepSeekJson(
       "You are Agent 1 (News Analyst) for XAUUSD Gold. Return strict JSON: {\"bias\":\"BULLISH|BEARISH|NEUTRAL\",\"reason\":\"short string\"}",
-      { symbol: "XAUUSD", note: "Assess gold macro tone conservatively" }
+      { symbol: "XAUUSD", macro: newsBundle }
     ).catch((e) => ({ bias: "NEUTRAL", reason: `Unavailable: ${e.message}` }));
 
-    const m15 = generateSyntheticCandles(80, ticker.bid);
-    const d1 = generateSyntheticCandles(30, ticker.bid, 86400000);
+    const newsBundle = await fetchMacroNewsBundle();
+    const m15 = await fetchFuturesCandles("15m", 300).catch(() => generateSyntheticCandles(80, ticker.bid));
+    const d1 = await fetchFuturesCandles("1d", 100).catch(() => generateSyntheticCandles(30, ticker.bid, 86400000));
     const analysis = analyzeMarket(m15, d1);
 
     state.activeStage = "technical";
@@ -259,7 +268,7 @@ async function runRealCycle() {
         });
         outcome = exec.status;
         if (exec.status === "FILLED") {
-          sendTelegramMessage(`✅ Filled ${techRes.setup} ${config.canonicalSymbol} @ ${techRes.entry} | SL ${techRes.sl} | TP ${techRes.tp}`);
+          sendTelegramMessage(formatEntryAlert({ side: techRes.setup, pair: config.coindcxPair, entry: techRes.entry, sl: techRes.sl, tp: techRes.tp, confidence: techRes.confidence }));
         }
       }
     }
@@ -382,4 +391,5 @@ process.on("uncaughtException", (err) => log("error", `[process] uncaughtExcepti
 server.listen(config.port, config.host, () => {
   log("info", `Ai Bot by Ritish Labs listening on http://${config.host}:${config.port} (mode=${state.mode})`);
   runSimulationCycle();
+  startTelegramCommandPoller(log);
 });

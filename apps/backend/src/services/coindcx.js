@@ -222,3 +222,21 @@ export async function fetchPublicTicker(pair = config.coindcxPair) {
   }
   throw lastErr || new Error("No futures ticker data available");
 }
+
+export async function fetchFuturesCandles(interval = "15m", limit = 300, pair = config.coindcxPair) {
+  const url = `https://public.coindcx.com/market_data/candles/?pair=${encodeURIComponent(pair)}&interval=${encodeURIComponent(interval)}&limit=${Math.min(1000, Math.max(20, limit))}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`Candles HTTP ${res.status}`);
+  const rows = await res.json();
+  if (!Array.isArray(rows) || rows.length < 2) throw new Error("Insufficient candle rows");
+  // Drop forming (last) candle
+  const closed = rows.slice(0, -1).map((r) => ({
+    t: Number(r.time ?? r.t ?? 0),
+    o: Number(r.open ?? r.o ?? 0),
+    h: Number(r.high ?? r.h ?? 0),
+    l: Number(r.low ?? r.l ?? 0),
+    c: Number(r.close ?? r.c ?? 0),
+    v: Number(r.volume ?? r.v ?? 0)
+  })).filter((c) => c.t > 0 && c.c > 0);
+  return closed.slice(-limit);
+}
