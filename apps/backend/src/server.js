@@ -186,7 +186,13 @@ async function runRealCycle() {
       return;
     }
 
-    const ticker = await fetchPublicTicker();
+    let ticker;
+    try {
+      ticker = await fetchPublicTicker();
+    } catch (err) {
+      log("error", `[scan] Ticker fetch failed: ${err.message}`);
+      return;
+    }
     const ageSec = (Date.now() - ticker.timestamp) / 1000;
     if (!ticker.bid || ageSec > config.quoteStaleSeconds) {
       log("warn", `[scan] Stale quote (${Math.round(ageSec)}s) — 0 DeepSeek calls`);
@@ -369,6 +375,9 @@ app.post("/api/control/close", async (req, res) => {
   log("info", `[close] Closed ${mode} position. Reminder: cancel any leftover resting LIMIT orders on CoinDCX.`);
   res.json({ ok: true, result: r, reminder: "Cancel any leftover resting LIMIT orders on CoinDCX." });
 });
+
+process.on("unhandledRejection", (err) => log("error", `[process] unhandledRejection: ${err?.message || err}`));
+process.on("uncaughtException", (err) => log("error", `[process] uncaughtException: ${err?.message || err}`));
 
 server.listen(config.port, config.host, () => {
   log("info", `Ai Bot by Ritish Labs listening on http://${config.host}:${config.port} (mode=${state.mode})`);

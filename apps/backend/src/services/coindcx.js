@@ -153,15 +153,31 @@ export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty,
 }
 
 export async function fetchPublicTicker(pair = config.coindcxPair) {
-  const res = await fetch(`${config.coindcxBaseUrl}/market_data/trade_history?pair=${encodeURIComponent(pair)}&limit=1`, {
-    signal: AbortSignal.timeout(5000)
-  });
-  if (!res.ok) throw new Error(`Ticker HTTP ${res.status}`);
-  const rows = await res.json();
-  const last = Array.isArray(rows) ? rows[0] : null;
-  return {
-    bid: last ? Number(last.p) : 0,
-    ask: last ? Number(last.p) : 0,
-    timestamp: last ? Number(last.T) : Date.now()
-  };
+  const urls = [
+    `${config.coindcxBaseUrl}/exchange/v1/derivatives/futures/data/trades?pair=${encodeURIComponent(pair)}`,
+    `${config.coindcxBaseUrl}/exchange/v1/derivatives/futures/data/instrument?pair=${encodeURIComponent(pair)}`
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) {
+        lastErr = new Error(`Ticker HTTP ${res.status} (${url})`);
+        continue;
+      }
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) {
+        const last = data[0];
+        const price = Number(last.price ?? last.p ?? 0);
+        const ts = Number(last.timestamp ?? last.T ?? Date.now());
+        if (price > 0) return { bid: price, ask: price, timestamp: ts };
+      } else if (data && typeof data === "object") {
+        const price = Number(data.instrument?.last_price ?? data.last_price ?? 0);
+        if (price > 0) return { bid: price, ask: price, timestamp: Date.now() };
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("No futures ticker data available");
 }
