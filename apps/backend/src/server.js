@@ -266,8 +266,15 @@ async function runRealCycle() {
       { symbol: "XAUUSD", macro: newsBundle, mtf: mtfSummary }
     ).catch((e) => ({ bias: "NEUTRAL", reason: `Unavailable: ${e.message}` }));
 
-    const m15 = await fetchFuturesCandles("15m", 300).catch(() => generateSyntheticCandles(80, ticker.bid));
-    const d1 = await fetchFuturesCandles("1d", 100).catch(() => generateSyntheticCandles(30, ticker.bid, 86400000));
+    const m15 = await fetchFuturesCandles("15m", 300).catch((err) => {
+      log("warn", `[scan] Real 15m candles unavailable (${err.message}) — skipping scan (0 DeepSeek calls)`);
+      return null;
+    });
+    if (!m15 || m15.length < 20) {
+      state.real.brief = { ...(state.real.brief || {}), setup: "WAIT", decision: "SKIP", outcome: "CANDLES_UNAVAILABLE", updatedAt: new Date().toISOString() };
+      return;
+    }
+    const d1 = await fetchFuturesCandles("1d", 100).catch(() => m15);
     const analysis = analyzeMarket(m15, d1);
 
     state.activeStage = "technical";

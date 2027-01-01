@@ -289,22 +289,51 @@ export async function fetchPublicTicker(pair = config.coindcxPair) {
 }
 
 export async function fetchFuturesCandles(interval = "15m", limit = 300, pair = config.coindcxPair) {
-  const url = `https://public.coindcx.com/market_data/candles/?pair=${encodeURIComponent(pair)}&interval=${encodeURIComponent(interval)}&limit=${Math.min(1000, Math.max(20, limit))}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`Candles HTTP ${res.status}`);
-  const rows = await res.json();
-  if (!Array.isArray(rows) || rows.length < 2) throw new Error("Insufficient candle rows");
-  // Drop forming (last) candle
-  const closed = rows.slice(0, -1).map((r) => ({
-    t: Number(r.time ?? r.t ?? 0),
-    o: Number(r.open ?? r.o ?? 0),
-    h: Number(r.high ?? r.h ?? 0),
-    l: Number(r.low ?? r.l ?? 0),
-    c: Number(r.close ?? r.c ?? 0),
-    v: Number(r.volume ?? r.v ?? 0)
-  })).filter((c) => c.t > 0 && c.c > 0);
-  return closed.slice(-limit);
+  const safeLimit = Math.min(1000, Math.max(20, Number(limit) || 300));
+  const resMap = {"1m":"1","5m":"5","15m":"15","1h":"60","4h":"240","1d":"1D","1w":"1W"};
+  const resolution = resMap[interval] || interval;
+  const stepSec = interval === "1w" ? 604800 : interval === "1d" ? 86400 : interval === "4h" ? 14400 : interval === "1h" ? 3600 : interval === "5m" ? 300 : interval === "1m" ? 60 : 900;
+  const toSec = Math.floor(Date.now() / 1000);
+  const fromSec = toSec - (safeLimit + 5) * stepSec;
+
+  const normalizeRows = (rows) => {
+    const arr = Array.isArray(rows) ? rows : (Array.isArray(rows?.data) ? rows.data : []);
+    if (arr.length < 2) return null;
+    const closed = arr.slice(0, -1).map((r) => ({
+      t: Number(r.time ?? r.t ?? 0),
+      o: Number(r.open ?? r.o ?? 0),
+      h: Number(r.high ?? r.h ?? 0),
+      l: Number(r.low ?? r.l ?? 0),
+      c: Number(r.close ?? r.c ?? 0),
+      v: Number(r.volume ?? r.v ?? 0)
+    })).filter((c) => c.c > 0 && c.h > 0 && c.l > 0);
+    return closed.length >= 2 ? closed : null;
+  };
+
+  const candidates = [
+    `https://public.coindcx.com/market_data/candlesticks?pair=${encodeURIComponent(pair)}&from=${fromSec}&to=${toSec}&resolution=${encodeURIComponent(resolution)}&pcode=f`,
+    `https://public.coindcx.com/market_data/candles/?pair=${encodeURIComponent(pair)}&interval=${encodeURIComponent(interval)}&limit=${safeLimit}`
+  ];
+
+  let lastErr = new Error("Insufficient candle rows");
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) {
+        lastErr = new Error(`Candles HTTP ${res.status}`);
+        continue;
+      }
+      const json = await res.json();
+      const normalized = normalizeRows(json);
+      if (normalized) return normalized;
+      lastErr = new Error("Insufficient candle rows");
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
 }
+
 
 export async function closePositionMarket(positionIdOrOpts = {}) {
   const opts = typeof positionIdOrOpts === "string"
