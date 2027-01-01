@@ -69,6 +69,24 @@ export async function fetchMacroNewsBundle() {
   } catch {}
 
   const allFailed =
+  // Free Google News RSS headlines (no API key, no trial)
+  if (results.headlines.status !== "available") {
+    try {
+      const rssUrl = "https://news.google.com/rss/search?q=XAUUSD+OR+%22gold+price%22+OR+%22Federal+Reserve%22+when:2d&hl=en-US&gl=US&ceid=US:en";
+      const rssText = await fetch(rssUrl, {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        signal: AbortSignal.timeout(10000)
+      }).then((r) => r.text());
+      const titles = [...rssText.matchAll(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/g)]
+        .map((m) => (m[1] || m[2] || "").trim())
+        .filter((t) => t && !t.includes("Google News"))
+        .slice(0, 10);
+      if (titles.length) {
+        results.headlines = { status: "available", items: titles };
+      }
+    } catch {}
+  }
+
     results.forexFactory.status === "unavailable" &&
     results.fred.status === "unavailable" &&
     results.headlines.status === "unavailable";
