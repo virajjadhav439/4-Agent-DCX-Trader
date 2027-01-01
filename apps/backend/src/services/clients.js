@@ -178,8 +178,8 @@ export function startTelegramCommandPoller(onLog) {
     if (!active) return;
     try {
       const res = await fetch(
-        `https://api.telegram.org/bot${config.telegramBotToken}/getUpdates?offset=${offset}&timeout=5`,
-        { signal: AbortSignal.timeout(9000) }
+        `https://api.telegram.org/bot${config.telegramBotToken}/getUpdates?offset=${offset}&timeout=3`,
+        { signal: AbortSignal.timeout(12000) }
       );
       if (!res.ok) return;
       const data = await res.json().catch(() => ({}));

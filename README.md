@@ -31,3 +31,4 @@ Isolated from DCX-Standalone-NY (port 4100) and DCX-Copy-Trader-1 (no Python, no
 9. CoinDCX futures wallet signing fix (2027-01-01): Switched dcxGet() to Node https.request with signed JSON body (Variant A returned HTTP 200), enabling INR wallet balance reads and boundFingerprint account locking in observe mode.
 10. End-to-end completion (2027-01-01): Added real CoinDCX public futures candles (forming bar excluded), Forex Factory/FRED/GDELT cached macro bundle, Telegram /start poller + token redaction + entry/close templates, and localhost origin guard on /api/control.
 11. Live observe & guard check (2027-01-01): Confirmed running 4-agent bot on 127.0.0.1:4200 with INR wallet binding, Telegram /start log check, and dry-run Close 50% / REVERSE guard verification (trading disabled).
+12. TDZ & Telegram poll fix (2027-01-01): Ordered newsBundle initialization before candle fetch in server.js with safe fallback, and raised Telegram getUpdates timeout headroom.
