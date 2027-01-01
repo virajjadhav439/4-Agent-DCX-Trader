@@ -370,7 +370,7 @@ app.post("/api/control/hours", (req, res) => {
     nyEndUtc: Number.isFinite(Number(b.nyEndUtc)) ? Number(b.nyEndUtc) : cur.nyEndUtc
   };
   log("info", `[hours] excludeNySession=${cur.excludeNySession} (${cur.nyStartUtc}:00-${cur.nyEndUtc}:00 UTC)`);
-  broadcastState?.();
+  if (typeof io !== "undefined" && io?.emit) io.emit("state", state);
   res.json({ ok: true, sessionHours: state.sessionHours });
 });
 
