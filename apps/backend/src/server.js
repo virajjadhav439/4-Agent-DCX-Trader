@@ -203,9 +203,20 @@ async function runRealCycle() {
       log("error", `[scan] Ticker fetch failed: ${err.message}`);
       return;
     }
-    const ageSec = (Date.now() - ticker.timestamp) / 1000;
-    if (!ticker.bid || ageSec > config.quoteStaleSeconds) {
-      log("warn", `[scan] Stale quote (${Math.round(ageSec)}s) — 0 DeepSeek calls`);
+    if (!ticker?.bid || !ticker?.timestamp || ((Date.now() - Number(ticker.timestamp)) / 1000) > config.quoteStaleSeconds) {
+      const freshTick = await (typeof fetchPublicTicker === "function" ? fetchPublicTicker() : Promise.resolve(null)).catch(() => null);
+      if (freshTick?.bid) {
+        ticker = {
+          ...ticker,
+          bid: Number(freshTick.bid),
+          ask: Number(freshTick.ask ?? freshTick.bid),
+          timestamp: Number(freshTick.timestamp) > 1e12 ? Number(freshTick.timestamp) : Date.now()
+        };
+      }
+    }
+    const ageSec = ticker?.timestamp ? (Date.now() - Number(ticker.timestamp)) / 1000 : Infinity;
+    if (!ticker?.bid || ageSec > config.quoteStaleSeconds) {
+      log("warn", `[scan] Stale quote (${Number.isFinite(ageSec) ? Math.round(ageSec) : "inf"}s) — 0 DeepSeek calls`);
       return;
     }
 
