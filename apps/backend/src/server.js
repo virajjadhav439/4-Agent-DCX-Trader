@@ -324,7 +324,7 @@ async function runRealCycle() {
         const marginUsdt = fx > 0 ? marginInr / fx : 0;
         const notionalUsdt = marginUsdt * lev;
         const rawQty = entryPx > 0 ? notionalUsdt / entryPx : 0;
-        const computedQty = Number(Math.max(0.001, rawQty).toFixed(3));
+        const computedQty = Number(Math.max(0.002, rawQty).toFixed(3));
 
         const isLong = techRes.setup === "LONG";
         const maxSlDist = entryPx * (MAX_ROE_LOSS_PCT / lev);
@@ -371,8 +371,7 @@ async function runRealCycle() {
           });
         outcome = exec.status;
         if (exec.status === "FILLED") {
-          sendTelegramMessage(formatEntryAlert({ side: techRes.setup, pair: config.coindcxPair, entry: techRes.entry, sl: techRes.sl, tp: techRes.tp, confidence: techRes.confidence }
-        ))}));
+          sendTelegramMessage(formatEntryAlert({ side: techRes.setup, pair: config.coindcxPair, entry: techRes.entry, sl: techRes.sl, tp: techRes.tp, confidence: techRes.confidence }));
         }
       }
     }
