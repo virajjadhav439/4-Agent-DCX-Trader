@@ -307,35 +307,72 @@ async function runRealCycle() {
         outcome = "POSITION_ALREADY_OPEN";
         log("info", "[scan] Skipping new entry — open B-XAU_USDT position already exists");
       } else if ((state.mode === "live" || state.mode === "demo") && state.tradingEnabled && decision === "OPEN") {
-        // Hard-coded risk cap: 10% isolated margin, max -25% ROE loss on margin (2.5% total balance)
+        // Hard-coded rules:
+        // 1. Margin = 10% of INR balance -> dynamic qty matching isolated margin
+        // 2. SL variable but capped at <= -25% ROE loss on margin (<= 2.5% total account)
+        // 3. TP variable but floored at >= +37.5% ROE gain on margin AND R:R >= max(1.5, config.minRiskReward)
         const MAX_MARGIN_PCT = 0.10;
         const MAX_ROE_LOSS_PCT = 0.25;
+        const MIN_ROE_TP_PCT = 0.375;
+        const MIN_RR = Math.max(1.5, Number(config.minRiskReward || 1.5));
+
         const entryPx = Number(techRes.entry || ticker.bid);
-        const lev = Number(config.leverage || 1);
-        const maxPriceMovePct = MAX_ROE_LOSS_PCT / Math.max(1, lev);
-        const maxSlDist = entryPx * maxPriceMovePct;
+        const lev = Math.max(1, Number(config.leverage || 90));
+        const balanceInr = Number(state.real.balance || 0);
+        const marginInr = balanceInr * MAX_MARGIN_PCT;
+        const fx = Number(state.real.positions?.[0]?.settlement_currency_avg_price ?? state.real.positions?.[0]?.conversion_price ?? 106);
+        const marginUsdt = fx > 0 ? marginInr / fx : 0;
+        const notionalUsdt = marginUsdt * lev;
+        const rawQty = entryPx > 0 ? notionalUsdt / entryPx : 0;
+        const computedQty = Number(Math.max(0.001, rawQty).toFixed(3));
+
         const isLong = techRes.setup === "LONG";
+        const maxSlDist = entryPx * (MAX_ROE_LOSS_PCT / lev);
         const hardSl = isLong ? entryPx - maxSlDist : entryPx + maxSlDist;
         const rawSl = Number(techRes.sl);
-        const cappedSl = Number.isFinite(rawSl)
-          ? (isLong ? Math.max(rawSl, hardSl) : Math.min(rawSl, hardSl))
-          : hardSl;
-        techRes.sl = Number(cappedSl.toFixed(2));
-        log("info", `[risk-cap] 10% margin (${(state.real.balance * MAX_MARGIN_PCT).toFixed(2)}) | max -25% ROE SL clamped to ${techRes.sl}`);
-        state.activeStage = "execution";
-        emitState();
-        const exec = await executeTwoLayerEntry({
-          side: techRes.setup === "LONG" ? "buy" : "sell",
-          entryPrice: techRes.entry || ticker.bid,
-          sl: techRes.sl,
-          tp: techRes.tp,
-          totalQty: 0.01,
-          leverage: config.leverage,
-          guards: { killSwitch: state.killSwitch, tradingEnabled: state.tradingEnabled }
-        });
+        const finalSl = Number(
+          (Number.isFinite(rawSl) && (isLong ? rawSl < entryPx : rawSl > entryPx)
+            ? (isLong ? Math.max(rawSl, hardSl) : Math.min(rawSl, hardSl))
+            : hardSl
+          ).toFixed(2)
+        );
+        const actualSlDist = Math.abs(entryPx - finalSl);
+
+        const minRoeTpDist = entryPx * (MIN_ROE_TP_PCT / lev);
+        const minRrTpDist = actualSlDist * MIN_RR;
+        const reqTpDist = Math.max(minRoeTpDist, minRrTpDist);
+        const rawTp = Number(techRes.tp);
+        const rawTpValid = Number.isFinite(rawTp) && (isLong ? rawTp > entryPx : rawTp < entryPx);
+        const rawTpDist = rawTpValid ? Math.abs(rawTp - entryPx) : 0;
+        const finalTp = Number(
+          (rawTpValid && rawTpDist >= reqTpDist
+            ? rawTp
+            : (isLong ? entryPx + reqTpDist : entryPx - reqTpDist)
+          ).toFixed(2)
+        );
+
+        const finalRr = actualSlDist > 0 ? Number((Math.abs(finalTp - entryPx) / actualSlDist).toFixed(2)) : 0;
+        if (!marginInr || marginInr <= 0 || computedQty <= 0 || finalRr < MIN_RR) {
+          decision = "SKIP";
+          outcome = "RISK_RULE_REJECTED";
+          log("warn", `[risk-cap] Rejected: margin=${marginInr.toFixed(2)} INR, qty=${computedQty}, rr=${finalRr} (< ${MIN_RR})`);
+        } else {
+          techRes.sl = finalSl;
+          techRes.tp = finalTp;
+          log("info", `[risk-cap] margin=${marginInr.toFixed(2)} INR (${marginUsdt.toFixed(2)} USDT @ ${lev}x) -> qty=${computedQty} | SL=${finalSl} (<=-25% ROE) | TP=${finalTp} (>=+37.5% ROE) | RR=${finalRr}`);
+          const exec = await executeTwoLayerEntry({
+            side: isLong ? "buy" : "sell",
+            entryPrice: entryPx,
+            sl: finalSl,
+            tp: finalTp,
+            totalQty: computedQty,
+            leverage: lev,
+            guards: { killSwitch: state.killSwitch, tradingEnabled: state.tradingEnabled }
+          });
         outcome = exec.status;
         if (exec.status === "FILLED") {
-          sendTelegramMessage(formatEntryAlert({ side: techRes.setup, pair: config.coindcxPair, entry: techRes.entry, sl: techRes.sl, tp: techRes.tp, confidence: techRes.confidence }));
+          sendTelegramMessage(formatEntryAlert({ side: techRes.setup, pair: config.coindcxPair, entry: techRes.entry, sl: techRes.sl, tp: techRes.tp, confidence: techRes.confidence }
+        }));
         }
       }
     }
