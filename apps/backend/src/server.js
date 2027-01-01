@@ -461,7 +461,7 @@ setInterval(async () => {
       }
     }
   } catch {}
-}, 5000);
+}, 500);
 
 app.get("/api/state", (req, res) => {
   res.json({ ...state, mongoConnected, recentLogs: logs.paginate(req.query.page, req.query.limit) });
