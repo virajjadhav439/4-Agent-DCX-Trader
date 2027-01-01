@@ -326,7 +326,21 @@ async function runRealCycle() {
       decision,
       outcome,
       candles: m15.slice(-36),
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
+      macroMeta: typeof macroBundle !== "undefined" ? (macroBundle?.macroMeta ?? null) : null,
+      candleMeta: (() => {
+        const arr = Array.isArray(m15) ? m15 : [];
+        const last = arr.length ? arr[arr.length - 1] : null;
+        const lastClose = Number(last?.c ?? last?.close ?? 0);
+        const liveBid = Number(ticker?.bid ?? 0);
+        return {
+          count: arr.length,
+          liveBid: liveBid || null,
+          lastClose: lastClose || null,
+          driftUsd: (liveBid && lastClose) ? Number((lastClose - liveBid).toFixed(2)) : null,
+          lastCandleTs: last?.t ?? null
+        };
+      })()
     };
     state.lastScanAt = new Date().toISOString();
     state.decisionsThisSession += 1;
