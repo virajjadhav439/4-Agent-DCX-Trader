@@ -190,7 +190,13 @@ export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty,
     margin_currency_short_name: "INR"
   };
 
-  if (guards?.dryRun || !config.tradingEnabled) {
+  if (guards?.killSwitch || !guards?.tradingEnabled) {
+    return { status: "BLOCKED", reason: "Kill switch active or trading disabled" };
+  }
+  if (await hasOpenPosition()) {
+    return { status: "SKIPPED", reason: "Duplicate position already open on B-XAU_USDT" };
+  }
+  if (guards?.dryRun) {
     return {
       ok: true,
       simulated: true,
