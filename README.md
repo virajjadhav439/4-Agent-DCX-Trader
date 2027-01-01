@@ -28,3 +28,4 @@ Isolated from DCX-Standalone-NY (port 4100) and DCX-Copy-Trader-1 (no Python, no
 - .env and logs/ are gitignored; never commit API keys, secrets, or *.bak_* files.
 - Keep TRADING_ENABLED=false until observe mode and CoinDCX account binding are verified.
 8. Observe-mode stability patch (2027-01-01): Switched fetchPublicTicker to CoinDCX derivatives/futures endpoints, added runRealCycle try/catch + unhandledRejection/uncaughtException guards, verified MongoDB connection, and kept TRADING_ENABLED=false.
+9. CoinDCX futures wallet signing fix (2027-01-01): Switched dcxGet() to Node https.request with signed JSON body (Variant A returned HTTP 200), enabling INR wallet balance reads and boundFingerprint account locking in observe mode.

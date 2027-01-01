@@ -1,3 +1,4 @@
+import https from "https";
 import crypto from "crypto";
 import { config } from "../config/index.js";
 
@@ -8,6 +9,46 @@ function signPayload(bodyObj) {
     .update(payload)
     .digest("hex");
   return { payload, signature };
+}
+
+async function dcxGet(endpoint, body = {}) {
+  if (!config.coindcxApiKey || !config.coindcxApiSecret) {
+    throw new Error("CoinDCX credentials missing");
+  }
+  const timestamp = Date.now();
+  const { payload, signature } = signPayload({ ...body, timestamp });
+  const base = new URL(config.coindcxBaseUrl);
+
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      hostname: base.hostname,
+      port: base.port || 443,
+      path: endpoint,
+      method: "GET",
+      timeout: 10000,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload),
+        "X-AUTH-APIKEY": config.coindcxApiKey,
+        "X-AUTH-SIGNATURE": signature
+      }
+    }, (res) => {
+      let raw = "";
+      res.on("data", (c) => (raw += c));
+      res.on("end", () => {
+        let data = {};
+        try { data = JSON.parse(raw); } catch {}
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          return reject(new Error(data?.message || `CoinDCX GET HTTP ${res.statusCode}`));
+        }
+        resolve(data);
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error("CoinDCX GET timeout")));
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
+  });
 }
 
 async function dcxPost(endpoint, body = {}) {
@@ -37,7 +78,7 @@ async function dcxPost(endpoint, body = {}) {
 }
 
 export async function fetchFuturesWallets() {
-  const data = await dcxPost("/exchange/v1/derivatives/futures/wallets", {});
+  const data = await dcxGet("/exchange/v1/derivatives/futures/wallets");
   return Array.isArray(data) ? data : [];
 }
 
