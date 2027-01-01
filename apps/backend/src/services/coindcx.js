@@ -169,18 +169,6 @@ export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty,
   };
 
   // 2. Stop-Market SL (guaranteed trigger on fast spikes)
-  const entryFill = Array.isArray(entryRes) ? entryRes[0] : entryRes;
-  const fillPrice = Number(entryFill?.avg_price || entryFill?.price || entryPrice || 0);
-  const effectiveQty = Number(entryFill?.total_quantity || totalQty || 0);
-  const notionalInr = fillPrice * effectiveQty * usdInr;
-  const estMarginInr = lev > 0 ? notionalInr / lev : notionalInr;
-  if (balanceInr > 0 && estMarginInr > balanceInr * (MAX_MARGIN_PCT_CAP / 100) * 1.15) {
-    return { ok: false, blocked: true, reason: `Margin ${estMarginInr.toFixed(2)} INR exceeds ${MAX_MARGIN_PCT_CAP}% cap`, entryRes };
-  }
-  const slOffset = Math.max(2, Math.abs(Number(entryPrice || fillPrice) - Number(sl || fillPrice)));
-  const tpOffset = Math.max(4, Math.abs(Number(tp || fillPrice) - Number(entryPrice || fillPrice)));
-  const safeSl = isLong ? Number((fillPrice - slOffset).toFixed(2)) : Number((fillPrice + slOffset).toFixed(2));
-  const safeTp = isLong ? Number((fillPrice + tpOffset).toFixed(2)) : Number((fillPrice - tpOffset).toFixed(2));
   const slOrder = {
     side: exitSide,
     pair,
@@ -222,6 +210,20 @@ export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty,
   }
 
   const entryRes = await dcxPost("/exchange/v1/derivatives/futures/orders/create", { order: entryOrder });
+  const entryFill = Array.isArray(entryRes) ? entryRes[0] : entryRes;
+  const fillPrice = Number(entryFill?.avg_price || entryFill?.price || entryPrice || 0);
+  const effectiveQty = Number(entryFill?.total_quantity || totalQty || 0);
+  const notionalInr = fillPrice * effectiveQty * usdInr;
+  const estMarginInr = lev > 0 ? notionalInr / lev : notionalInr;
+  if (balanceInr > 0 && estMarginInr > balanceInr * (MAX_MARGIN_PCT_CAP / 100) * 1.15) {
+    return { ok: false, blocked: true, reason: `Margin ${estMarginInr.toFixed(2)} INR exceeds ${MAX_MARGIN_PCT_CAP}% cap`, entryRes };
+  }
+  const slOffset = Math.max(2, Math.abs(Number(entryPrice || fillPrice) - Number(sl || fillPrice)));
+  const tpOffset = Math.max(4, Math.abs(Number(tp || fillPrice) - Number(entryPrice || fillPrice)));
+  const safeSl = isLong ? Number((fillPrice - slOffset).toFixed(2)) : Number((fillPrice + slOffset).toFixed(2));
+  const safeTp = isLong ? Number((fillPrice + tpOffset).toFixed(2)) : Number((fillPrice - tpOffset).toFixed(2));
+  slOrder.stop_price = safeSl;
+  tpOrder.price = safeTp;
   const slRes = sl ? await dcxPost("/exchange/v1/derivatives/futures/orders/create", { order: slOrder }).catch((e) => ({ error: e.message })) : null;
   const tpRes = tp ? await dcxPost("/exchange/v1/derivatives/futures/orders/create", { order: tpOrder }).catch((e) => ({ error: e.message })) : null;
 
