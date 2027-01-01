@@ -374,6 +374,17 @@ app.post("/api/control/hours", (req, res) => {
   res.json({ ok: true, sessionHours: state.sessionHours });
 });
 
+const WALLET_SYNC_MS = 15000;
+let lastWalletSync = 0;
+setInterval(async () => {
+  try {
+    if (state.mode === "preview") return;
+    if (Date.now() - lastWalletSync < WALLET_SYNC_MS) return;
+    lastWalletSync = Date.now();
+    if (typeof syncWalletState === "function") await syncWalletState();
+  } catch {}
+}, 5000);
+
 app.get("/api/state", (req, res) => {
   res.json({ ...state, mongoConnected, recentLogs: logs.paginate(req.query.page, req.query.limit) });
 });
