@@ -1,0 +1,167 @@
+import crypto from "crypto";
+import { config } from "../config/index.js";
+
+function signPayload(bodyObj) {
+  const payload = JSON.stringify(bodyObj);
+  const signature = crypto
+    .createHmac("sha256", config.coindcxApiSecret)
+    .update(payload)
+    .digest("hex");
+  return { payload, signature };
+}
+
+async function dcxPost(endpoint, body = {}) {
+  if (!config.coindcxApiKey || !config.coindcxApiSecret) {
+    throw new Error("CoinDCX credentials missing");
+  }
+  const timestamp = Date.now();
+  const fullBody = { ...body, timestamp };
+  const { payload, signature } = signPayload(fullBody);
+
+  const res = await fetch(`${config.coindcxBaseUrl}${endpoint}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-AUTH-APIKEY": config.coindcxApiKey,
+      "X-AUTH-SIGNATURE": signature
+    },
+    body: payload,
+    signal: AbortSignal.timeout(10000)
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.message || `CoinDCX HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchFuturesWallets() {
+  const data = await dcxPost("/exchange/v1/derivatives/futures/wallets", {});
+  return Array.isArray(data) ? data : [];
+}
+
+export async function fetchActivePositions() {
+  const data = await dcxPost("/exchange/v1/derivatives/futures/positions", {
+    page: "1",
+    size: "20",
+    margin_currency_short_name: [config.marginCurrency]
+  });
+  return Array.isArray(data) ? data.filter((p) => Number(p.active_pos) !== 0) : [];
+}
+
+export async function hasOpenPosition(pair = config.coindcxPair) {
+  const positions = await fetchActivePositions();
+  return positions.some((p) => p.pair === pair && Math.abs(Number(p.active_pos)) > 0);
+}
+
+export async function createFuturesOrder({ side, orderType, price, totalQuantity, leverage }) {
+  const order = {
+    side,
+    pair: config.coindcxPair,
+    order_type: orderType,
+    total_quantity: Number(totalQuantity),
+    leverage: Number(leverage || config.leverage),
+    notification: config.orderNotification,
+    time_in_force: orderType === "market_order" ? "good_till_cancel" : "good_till_cancel",
+    hidden: false,
+    post_only: false,
+    margin_currency_short_name: config.marginCurrency
+  };
+  if (orderType === "limit_order" && price) {
+    order.price = String(Number(price).toFixed(2));
+  }
+  return dcxPost("/exchange/v1/derivatives/futures/orders/create", { order });
+}
+
+export async function setPositionTpsl({ positionId, takeProfit, stopLoss }) {
+  return dcxPost("/exchange/v1/derivatives/futures/positions/create_tpsl", {
+    id: positionId,
+    take_profit: takeProfit
+      ? { stop_price: String(Number(takeProfit).toFixed(2)), order_type: "take_profit_market" }
+      : undefined,
+    stop_loss: stopLoss
+      ? { stop_price: String(Number(stopLoss).toFixed(2)), order_type: "stop_market" }
+      : undefined
+  });
+}
+
+export async function closePositionMarket(positionId) {
+  return dcxPost("/exchange/v1/derivatives/futures/positions/exit", { id: positionId });
+}
+
+export async function updateOpenPositionTpsl({ positionId, takeProfit, stopLoss }) {
+  return setPositionTpsl({ positionId, takeProfit, stopLoss });
+}
+
+export async function waitForPosition(pair = config.coindcxPair, timeoutMs = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const positions = await fetchActivePositions();
+    const match = positions.find((p) => p.pair === pair && Math.abs(Number(p.active_pos)) > 0);
+    if (match) return { pos: match, posMs: Date.now() - start };
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  return { pos: null, posMs: Date.now() - start };
+}
+
+export async function executeTwoLayerEntry({ side, entryPrice, sl, tp, totalQty, leverage, guards }) {
+  const t0 = Date.now();
+  if (guards.killSwitch || !guards.tradingEnabled) {
+    return { status: "BLOCKED", reason: "Kill switch active or trading disabled" };
+  }
+  if (await hasOpenPosition()) {
+    return { status: "SKIPPED", reason: "Duplicate position already open on B-XAU_USDT" };
+  }
+
+  const mktQty = Number((totalQty * 0.7).toFixed(3));
+  const lmtQty = Number((totalQty * 0.3).toFixed(3));
+  const offset = config.staticPriceOffset;
+  const limitPrice = side === "buy" ? entryPrice - offset : entryPrice + offset;
+
+  const tOrder = Date.now();
+  const mktRes = await createFuturesOrder({
+    side,
+    orderType: "market_order",
+    totalQuantity: Math.max(0.001, mktQty),
+    leverage
+  });
+  let lmtRes = null;
+  if (lmtQty >= 0.001) {
+    lmtRes = await createFuturesOrder({
+      side,
+      orderType: "limit_order",
+      price: limitPrice,
+      totalQuantity: lmtQty,
+      leverage
+    }).catch((err) => ({ error: err.message }));
+  }
+  const orderMs = Date.now() - tOrder;
+
+  const { pos, posMs } = await waitForPosition();
+  if (pos && (sl || tp)) {
+    await setPositionTpsl({ positionId: pos.id, takeProfit: tp, stopLoss: sl }).catch(() => null);
+  }
+  const totalMs = Date.now() - t0;
+  return {
+    status: pos ? "FILLED" : "PENDING_OR_UNKNOWN",
+    mktRes,
+    lmtRes,
+    position: pos,
+    timing: { orderMs, posMs, totalMs }
+  };
+}
+
+export async function fetchPublicTicker(pair = config.coindcxPair) {
+  const res = await fetch(`${config.coindcxBaseUrl}/market_data/trade_history?pair=${encodeURIComponent(pair)}&limit=1`, {
+    signal: AbortSignal.timeout(5000)
+  });
+  if (!res.ok) throw new Error(`Ticker HTTP ${res.status}`);
+  const rows = await res.json();
+  const last = Array.isArray(rows) ? rows[0] : null;
+  return {
+    bid: last ? Number(last.p) : 0,
+    ask: last ? Number(last.p) : 0,
+    timestamp: last ? Number(last.T) : Date.now()
+  };
+}

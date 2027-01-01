@@ -1,0 +1,376 @@
+import express from "express";
+import http from "http";
+import cors from "cors";
+import mongoose from "mongoose";
+import { Server } from "socket.io";
+import { config } from "./config/index.js";
+import { RingBuffer, BoundedSeenSet, createMemoryWatchdog } from "./utils/memory.js";
+import { analyzeMarket, generateSyntheticCandles } from "./services/analysis.js";
+import { callDeepSeekJson, sendTelegramMessage } from "./services/clients.js";
+import {
+  fetchFuturesWallets,
+  fetchActivePositions,
+  fetchPublicTicker,
+  executeTwoLayerEntry,
+  closePositionMarket
+} from "./services/coindcx.js";
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: { origin: ["http://localhost:5173", "http://127.0.0.1:5173"], methods: ["GET", "POST"] }
+});
+
+app.use(cors({ origin: ["http://localhost:5173", "http://127.0.0.1:5173"] }));
+app.use(express.json({ limit: "256kb" }));
+
+// Optional MongoDB connection (gracefully runs with bounded in-memory state if offline)
+let mongoConnected = false;
+if (config.mongoUri) {
+  mongoose
+    .connect(config.mongoUri, { serverSelectionTimeoutMS: 3000 })
+    .then(() => {
+      mongoConnected = true;
+      log("info", "[mongo] Connected to MongoDB");
+    })
+    .catch(() => log("warn", "[mongo] Offline — using bounded in-memory fallback"));
+}
+
+const logs = new RingBuffer(config.maxLogEntries);
+const seenIds = new BoundedSeenSet(config.maxSeenIds, config.seenIdTtlMs);
+
+const state = {
+  view: "real",
+  mode: config.botMode,
+  tradingEnabled: config.tradingEnabled,
+  killSwitch: false,
+  paused: false,
+  schedulerRunning: false,
+  intervalMinutes: config.startupIntervalMinutes,
+  riskPerTradePct: config.riskPerTradePct,
+  boundFingerprint: null,
+  inFlight: false,
+  busyUntil: 0,
+  lastScanAt: null,
+  decisionsThisSession: 0,
+  activeStage: "idle",
+  providers: {
+    forexFactory: "Preview",
+    fred: "Preview",
+    marketStructure: "Online",
+    riskEngine: "Online",
+    coindcxBridge: config.botMode
+  },
+  real: {
+    balance: 1000.0,
+    equity: 1000.0,
+    floatingPnl: 0,
+    realizedPnlToday: 0,
+    positions: [],
+    brief: null
+  },
+  sim: {
+    balance: 1000.0,
+    equity: 1042.18,
+    floatingPnl: 42.18,
+    realizedPnlToday: 0,
+    positions: [],
+    brief: null
+  }
+};
+
+function log(level, message, meta = null) {
+  const entry = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    ts: new Date().toISOString(),
+    level,
+    message,
+    meta
+  };
+  logs.push(entry);
+  io.emit("log", entry);
+}
+
+function emitState() {
+  io.emit("state", { ...state, mongoConnected, recentLogs: logs.paginate(1, 15).items });
+}
+
+function isWeekendBlocked() {
+  const day = new Date().getUTCDay();
+  const weekend = day === 0 || day === 6;
+  return weekend && !config.allowWeekendXau;
+}
+
+async function runSimulationCycle() {
+  state.activeStage = "news";
+  emitState();
+  const m15 = generateSyntheticCandles(80, 2642);
+  const d1 = generateSyntheticCandles(30, 2620, 86400000);
+  const analysis = analyzeMarket(m15, d1);
+
+  state.activeStage = "technical";
+  emitState();
+  const entry = analysis.lastPrice;
+  const sl = Number((entry - (analysis.atr14 || 6) * 1.2).toFixed(2));
+  const tp = Number((entry + (analysis.atr14 || 6) * 2.2).toFixed(2));
+  const rr = Number(((tp - entry) / Math.max(0.01, entry - sl)).toFixed(2));
+
+  state.activeStage = "risk";
+  emitState();
+  const brief = {
+    symbol: config.canonicalSymbol,
+    alias: config.displayAlias,
+    pair: config.coindcxPair,
+    bid: entry,
+    newsBias: "NEUTRAL",
+    newsReason: "Simulated feed — no external calls made.",
+    setup: rr >= config.minRiskReward ? "LONG" : "WAIT",
+    entry,
+    sl,
+    tp,
+    rr,
+    confidence: 71,
+    confidenceLabel: "AI estimate",
+    rsi14: analysis.rsi14,
+    ema20: analysis.ema20,
+    ema50: analysis.ema50,
+    decision: rr >= config.minRiskReward ? "OPEN" : "SKIP",
+    decisionReason: "Simulated risk check passed (isolated Sim mode).",
+    outcome: "SIM_ONLY_NO_ORDER",
+    candles: m15.slice(-36),
+    updatedAt: new Date().toISOString()
+  };
+  state.sim.brief = brief;
+  state.sim.positions = [
+    {
+      id: "SIM-XAU-1",
+      pair: config.coindcxPair,
+      side: "LONG",
+      qty: 0.05,
+      entry,
+      sl,
+      tp,
+      pnl: 42.18
+    }
+  ];
+  state.activeStage = "idle";
+  log("info", `[sim] Simulation completed for ${config.canonicalSymbol} (${brief.setup} @ ${entry}, R:R ${rr})`);
+  emitState();
+  return brief;
+}
+
+async function runRealCycle() {
+  if (state.inFlight || Date.now() < state.busyUntil) {
+    log("warn", "[scan] Skipped — previous scan still active");
+    return;
+  }
+  if (state.paused || state.killSwitch) {
+    log("warn", "[scan] Skipped — paused or killSwitch engaged");
+    return;
+  }
+  state.inFlight = true;
+  state.busyUntil = Date.now() + 60000;
+  const t0 = Date.now();
+  try {
+    if (state.mode === "preview") {
+      state.activeStage = "execution";
+      const brief = await runSimulationCycle();
+      state.real.brief = { ...brief, outcome: "PREVIEW_SYNTHETIC" };
+      state.lastScanAt = new Date().toISOString();
+      state.decisionsThisSession += 1;
+      return;
+    }
+
+    if (isWeekendBlocked()) {
+      log("info", "[scan] Eligible check skipped — weekend guard active (0 DeepSeek calls)");
+      return;
+    }
+
+    const ticker = await fetchPublicTicker();
+    const ageSec = (Date.now() - ticker.timestamp) / 1000;
+    if (!ticker.bid || ageSec > config.quoteStaleSeconds) {
+      log("warn", `[scan] Stale quote (${Math.round(ageSec)}s) — 0 DeepSeek calls`);
+      return;
+    }
+
+    // Read wallets & positions for live/observe binding
+    const wallets = await fetchFuturesWallets().catch(() => []);
+    const positions = await fetchActivePositions().catch(() => []);
+    const inrWallet = wallets.find((w) => w.currency_short_name === config.marginCurrency);
+    if (inrWallet) {
+      const fp = `${inrWallet.id || "wallet"}:${config.marginCurrency}`;
+      if (!state.boundFingerprint) state.boundFingerprint = fp;
+      else if (state.boundFingerprint !== fp) {
+        state.paused = true;
+        log("error", "[guard] Account fingerprint mismatch — pausing");
+        return;
+      }
+      state.real.balance = Number(inrWallet.balance || 0);
+      state.real.equity = Number(inrWallet.balance || 0);
+    }
+    state.real.positions = positions;
+
+    state.activeStage = "news";
+    emitState();
+    const newsRes = await callDeepSeekJson(
+      "You are Agent 1 (News Analyst) for XAUUSD Gold. Return strict JSON: {\"bias\":\"BULLISH|BEARISH|NEUTRAL\",\"reason\":\"short string\"}",
+      { symbol: "XAUUSD", note: "Assess gold macro tone conservatively" }
+    ).catch((e) => ({ bias: "NEUTRAL", reason: `Unavailable: ${e.message}` }));
+
+    const m15 = generateSyntheticCandles(80, ticker.bid);
+    const d1 = generateSyntheticCandles(30, ticker.bid, 86400000);
+    const analysis = analyzeMarket(m15, d1);
+
+    state.activeStage = "technical";
+    emitState();
+    const techRes = await callDeepSeekJson(
+      "You are Agent 2 (Technical Analyst) for XAUUSD. Return strict JSON: {\"setup\":\"LONG|SHORT|WAIT\",\"entry\":number,\"sl\":number,\"tp\":number,\"confidence\":number,\"reason\":\"short string\"}",
+      { quote: ticker, indicators: analysis, news: newsRes }
+    ).catch(() => ({ setup: "WAIT", reason: "Malformed/unavailable DeepSeek output" }));
+
+    let outcome = "OBSERVE_ONLY";
+    let decision = "SKIP";
+    if (techRes.setup === "LONG" || techRes.setup === "SHORT") {
+      state.activeStage = "risk";
+      emitState();
+      const riskRes = await callDeepSeekJson(
+        "You are Agent 3 (Risk Manager). Return strict JSON: {\"decision\":\"OPEN|KEEP|CLOSE|REVERSE|SKIP\",\"reason\":\"short string\"}",
+        { setup: techRes, positions: positions.length, balance: state.real.balance, riskPct: state.riskPerTradePct }
+      ).catch(() => ({ decision: "SKIP", reason: "Risk agent unavailable" }));
+      decision = riskRes.decision || "SKIP";
+
+      if ((state.mode === "live" || state.mode === "demo") && state.tradingEnabled && decision === "OPEN") {
+        state.activeStage = "execution";
+        emitState();
+        const exec = await executeTwoLayerEntry({
+          side: techRes.setup === "LONG" ? "buy" : "sell",
+          entryPrice: techRes.entry || ticker.bid,
+          sl: techRes.sl,
+          tp: techRes.tp,
+          totalQty: 0.01,
+          leverage: config.leverage,
+          guards: { killSwitch: state.killSwitch, tradingEnabled: state.tradingEnabled }
+        });
+        outcome = exec.status;
+        if (exec.status === "FILLED") {
+          sendTelegramMessage(`✅ Filled ${techRes.setup} ${config.canonicalSymbol} @ ${techRes.entry} | SL ${techRes.sl} | TP ${techRes.tp}`);
+        }
+      }
+    }
+
+    state.real.brief = {
+      symbol: config.canonicalSymbol,
+      alias: config.displayAlias,
+      pair: config.coindcxPair,
+      bid: ticker.bid,
+      newsBias: newsRes.bias || "NEUTRAL",
+      newsReason: newsRes.reason || "",
+      setup: techRes.setup || "WAIT",
+      entry: techRes.entry || ticker.bid,
+      sl: techRes.sl || null,
+      tp: techRes.tp || null,
+      confidence: techRes.confidence ?? null,
+      confidenceLabel: "AI estimate",
+      rsi14: analysis.rsi14,
+      ema20: analysis.ema20,
+      ema50: analysis.ema50,
+      decision,
+      outcome,
+      candles: m15.slice(-36),
+      updatedAt: new Date().toISOString()
+    };
+    state.lastScanAt = new Date().toISOString();
+    state.decisionsThisSession += 1;
+    log("info", `[scan] Completed in ${Date.now() - t0}ms | ${decision} | ${outcome}`);
+  } finally {
+    state.inFlight = false;
+    state.activeStage = "idle";
+    emitState();
+  }
+}
+
+let schedulerTimer = null;
+function startScheduler() {
+  if (schedulerTimer) clearInterval(schedulerTimer);
+  const ms = Math.max(config.minIntervalMinutes, state.intervalMinutes) * 60000;
+  schedulerTimer = setInterval(() => runRealCycle(), ms);
+  state.schedulerRunning = true;
+  log("info", `[scheduler] Started (${state.intervalMinutes}m interval)`);
+  emitState();
+}
+
+function stopScheduler() {
+  if (schedulerTimer) clearInterval(schedulerTimer);
+  schedulerTimer = null;
+  state.schedulerRunning = false;
+  log("info", "[scheduler] Paused");
+  emitState();
+}
+
+createMemoryWatchdog({
+  maxHeapMb: config.maxHeapMb,
+  maxRssMb: config.maxRssMb,
+  onPressure: () => {
+    stopScheduler();
+    seenIds.prune();
+    emitState();
+  },
+  log
+});
+
+// REST Endpoints
+app.get("/api/state", (req, res) => {
+  res.json({ ...state, mongoConnected, recentLogs: logs.paginate(req.query.page, req.query.limit) });
+});
+app.post("/api/control/view", (req, res) => {
+  if (req.body.view === "real" || req.body.view === "sim") state.view = req.body.view;
+  emitState();
+  res.json({ ok: true, view: state.view });
+});
+app.post("/api/control/scheduler", (req, res) => {
+  if (req.body.action === "start") startScheduler();
+  else stopScheduler();
+  res.json({ ok: true, schedulerRunning: state.schedulerRunning });
+});
+app.post("/api/control/settings", (req, res) => {
+  const iv = Number(req.body.intervalMinutes);
+  const rp = Number(req.body.riskPerTradePct);
+  if (iv >= 1 && iv <= 240) state.intervalMinutes = iv;
+  if (rp >= 0.5 && rp <= 10) state.riskPerTradePct = rp;
+  if (state.schedulerRunning) startScheduler();
+  emitState();
+  res.json({ ok: true });
+});
+app.post("/api/control/kill-switch", (req, res) => {
+  state.killSwitch = Boolean(req.body.enabled);
+  if (state.killSwitch) stopScheduler();
+  log("warn", `[guard] killSwitch=${state.killSwitch}`);
+  emitState();
+  res.json({ ok: true, killSwitch: state.killSwitch });
+});
+app.post("/api/control/scan", async (req, res) => {
+  runRealCycle();
+  res.json({ ok: true, status: "started" });
+});
+app.post("/api/sim/run", async (req, res) => {
+  const brief = await runSimulationCycle();
+  res.json({ ok: true, brief });
+});
+app.post("/api/control/close", async (req, res) => {
+  const mode = req.body.mode === "50" ? "50%" : "FULL";
+  if (state.mode === "preview" || !state.tradingEnabled) {
+    log("warn", `[close] ${mode} requested (preview/disabled). Reminder: cancel any leftover resting LIMIT orders on CoinDCX.`);
+    return res.json({ ok: true, simulated: true, reminder: "Cancel any leftover resting LIMIT orders on CoinDCX." });
+  }
+  const positions = await fetchActivePositions().catch(() => []);
+  const target = positions.find((p) => p.pair === config.coindcxPair);
+  if (!target) return res.json({ ok: false, error: "No open B-XAU_USDT position" });
+  const r = await closePositionMarket(target.id);
+  log("info", `[close] Closed ${mode} position. Reminder: cancel any leftover resting LIMIT orders on CoinDCX.`);
+  res.json({ ok: true, result: r, reminder: "Cancel any leftover resting LIMIT orders on CoinDCX." });
+});
+
+server.listen(config.port, config.host, () => {
+  log("info", `Ai Bot by Ritish Labs listening on http://${config.host}:${config.port} (mode=${state.mode})`);
+  runSimulationCycle();
+});

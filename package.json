@@ -1,0 +1,13 @@
+{
+  "name": "4-agent-ai-trader",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": ["apps/backend", "apps/frontend"],
+  "scripts": {
+    "dev:backend": "npm --workspace=apps/backend run dev",
+    "dev:frontend": "npm --workspace=apps/frontend run dev",
+    "start": "npm --workspace=apps/backend run start",
+    "build:frontend": "npm --workspace=apps/frontend run build"
+  }
+}
