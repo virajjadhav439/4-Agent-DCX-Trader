@@ -68,7 +68,6 @@ export async function fetchMacroNewsBundle() {
     }
   } catch {}
 
-  const allFailed =
   // Free Google News RSS headlines (no API key, no trial)
   if (results.headlines.status !== "available") {
     try {
@@ -86,7 +85,7 @@ export async function fetchMacroNewsBundle() {
       }
     } catch {}
   }
-
+  const allFailed =
     results.forexFactory.status === "unavailable" &&
     results.fred.status === "unavailable" &&
     results.headlines.status === "unavailable";
