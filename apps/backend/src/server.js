@@ -333,11 +333,15 @@ async function runRealCycle() {
         const last = arr.length ? arr[arr.length - 1] : null;
         const lastClose = Number(last?.c ?? last?.close ?? 0);
         const liveBid = Number(ticker?.bid ?? 0);
+        const driftUsd = (liveBid && lastClose) ? Number((lastClose - liveBid).toFixed(2)) : null;
+        if (driftUsd !== null && Math.abs(driftUsd) > 5) {
+          log("warn", `[scan] Candle drift ${driftUsd > 0 ? "+" : ""}${driftUsd} USD vs live bid ${liveBid}`);
+        }
         return {
           count: arr.length,
           liveBid: liveBid || null,
           lastClose: lastClose || null,
-          driftUsd: (liveBid && lastClose) ? Number((lastClose - liveBid).toFixed(2)) : null,
+          driftUsd,
           lastCandleTs: last?.t ?? null
         };
       })()

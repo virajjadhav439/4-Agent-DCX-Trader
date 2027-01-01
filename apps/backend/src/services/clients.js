@@ -22,7 +22,7 @@ function setCached(key, value) {
 
 export async function fetchMacroNewsBundle() {
   const cached = getCached("macro_bundle", 10 * 60 * 1000);
-  if (cached) return { ...cached, fromCache: true };
+  if (cached) return { ...cached, fromCache: true, macroMeta: cached.macroMeta ? { ...cached.macroMeta, cacheHit: true } : cached.macroMeta };
 
   const results = {
     fetchedAt: new Date().toISOString(),
@@ -94,7 +94,7 @@ export async function fetchMacroNewsBundle() {
   setCached("macro_bundle", results);
   const nowTs = Date.now();
   const hitEntry = typeof newsCache !== "undefined" ? newsCache.get("macro_bundle") : null;
-  const cacheHit = Boolean(hitEntry && (nowTs - hitEntry.ts) < 60000);
+  const cacheHit = false;
   const cacheAgeSec = hitEntry ? Math.max(0, Math.round((nowTs - hitEntry.ts) / 1000)) : 0;
   results.macroMeta = {
     fetchedAt: new Date(nowTs).toISOString(),
