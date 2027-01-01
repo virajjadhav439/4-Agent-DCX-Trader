@@ -92,6 +92,23 @@ export async function fetchMacroNewsBundle() {
   results.unavailable = allFailed;
 
   setCached("macro_bundle", results);
+  const nowTs = Date.now();
+  const hitEntry = typeof newsCache !== "undefined" ? newsCache.get("macro_bundle") : null;
+  const cacheHit = Boolean(hitEntry && (nowTs - hitEntry.ts) < 60000);
+  const cacheAgeSec = hitEntry ? Math.max(0, Math.round((nowTs - hitEntry.ts) / 1000)) : 0;
+  results.macroMeta = {
+    fetchedAt: new Date(nowTs).toISOString(),
+    cacheHit,
+    cacheAgeSec,
+    ffStatus: results.forexFactory?.status ?? "unavailable",
+    ffCount: Number(results.forexFactory?.count ?? results.forexFactory?.items?.length ?? 0),
+    fredStatus: results.fred?.status ?? "unavailable",
+    dgs2: results.fred?.dgs2 ?? null,
+    dgs10: results.fred?.dgs10 ?? null,
+    headlinesStatus: results.headlines?.status ?? "unavailable",
+    headlinesCount: Number(results.headlines?.items?.length ?? 0)
+  };
+
   return results;
 }
 
