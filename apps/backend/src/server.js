@@ -388,7 +388,12 @@ setInterval(async () => {
         const bal = Number(inr.balance ?? inr.available_balance ?? 0);
         if (Number.isFinite(bal) && bal >= 0) {
           state.real.balance = bal;
-          const pnl = Number(state.real.floatingPnl ?? state.real.unrealizedPnl ?? 0);
+          const posList = await (typeof fetchFuturesPositions === "function" ? fetchFuturesPositions() : Promise.resolve([])).catch(() => []);
+          const openPos = Array.isArray(posList) ? posList.filter((p) => Number(p?.active_pos ?? p?.position_size ?? p?.size ?? 0) !== 0) : [];
+          state.real.positions = openPos;
+          const floatPnl = openPos.reduce((acc, p) => acc + Number(p?.unrealized_pnl ?? p?.pnl ?? p?.floating_pnl ?? 0), 0);
+          state.real.floatingPnl = Number(floatPnl.toFixed(2));
+          const pnl = Number(state.real.floatingPnl ?? 0);
           state.real.equity = Number((bal + (Number.isFinite(pnl) ? pnl : 0)).toFixed(2));
           if (typeof io !== "undefined" && io?.emit) io.emit("state", state);
         }
@@ -436,7 +441,7 @@ app.post("/api/sim/run", async (req, res) => {
 });
 app.post("/api/control/close", async (req, res) => {
   const mode = req.body.mode === "50" ? "50%" : "FULL";
-  if (state.mode === "preview" || !state.tradingEnabled) {
+  if (state.mode === "preview") {
     log("warn", `[close] ${mode} requested (preview/disabled). Reminder: cancel any leftover resting LIMIT orders on CoinDCX.`);
     return res.json({ ok: true, simulated: true, reminder: "Cancel any leftover resting LIMIT orders on CoinDCX." });
   }
