@@ -274,7 +274,11 @@ async function runRealCycle() {
       state.real.brief = { ...(state.real.brief || {}), setup: "WAIT", decision: "SKIP", outcome: "CANDLES_UNAVAILABLE", updatedAt: new Date().toISOString() };
       return;
     }
-    const d1 = await fetchFuturesCandles("1d", 100).catch(() => m15);
+    let d1FallbackUsed = false;
+    const d1 = await fetchFuturesCandles("1d", 100).catch(() => {
+      d1FallbackUsed = true;
+      return m15;
+    });
     const analysis = analyzeMarket(m15, d1);
 
     state.activeStage = "technical";
