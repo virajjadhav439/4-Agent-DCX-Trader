@@ -388,7 +388,7 @@ setInterval(async () => {
         const bal = Number(inr.balance ?? inr.available_balance ?? 0);
         if (Number.isFinite(bal) && bal >= 0) {
           state.real.balance = bal;
-          const posList = await (typeof fetchFuturesPositions === "function" ? fetchFuturesPositions() : Promise.resolve([])).catch(() => []);
+          const posList = await (typeof fetchActivePositions === "function" ? fetchActivePositions() : Promise.resolve([])).catch(() => []);
           const openPos = Array.isArray(posList) ? posList.filter((p) => Number(p?.active_pos ?? p?.position_size ?? p?.size ?? 0) !== 0) : [];
           state.real.positions = openPos;
           const floatPnl = openPos.reduce((acc, p) => acc + Number(p?.unrealized_pnl ?? p?.pnl ?? p?.floating_pnl ?? 0), 0);
