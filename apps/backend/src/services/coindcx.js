@@ -115,24 +115,37 @@ export async function createFuturesOrder({ side, orderType, price, totalQuantity
   return dcxPost("/exchange/v1/derivatives/futures/orders/create", { order });
 }
 
-export async function setPositionTpsl({ positionId, takeProfit, stopLoss }) {
+export async function setPositionTpsl(params = {}) {
+  const positionId = params.positionId || params.id || params.position_id;
+  const rawTp = params.takeProfit ?? params.takeProfitPrice ?? params.take_profit_price;
+  const rawSl = params.stopLoss ?? params.stopLossPrice ?? params.stop_loss_price;
+
+  const tpNum = Number(rawTp);
+  const slNum = Number(rawSl);
+  const hasTp = Number.isFinite(tpNum) && tpNum > 0;
+  const hasSl = Number.isFinite(slNum) && slNum > 0;
+
+  if (!positionId || (!hasTp && !hasSl)) {
+    return { error: "Stop Loss & Take Profit not specified", positionId, rawTp, rawSl };
+  }
+
   return dcxPost("/exchange/v1/derivatives/futures/positions/create_tpsl", {
     id: positionId,
-    take_profit: takeProfit
-      ? { stop_price: String(Number(takeProfit).toFixed(2)), order_type: "take_profit_market" }
-      : undefined,
-    stop_loss: stopLoss
-      ? { stop_price: String(Number(stopLoss).toFixed(2)), order_type: "stop_market" }
-      : undefined
+    ...(hasTp ? { take_profit: { stop_price: String(tpNum.toFixed(2)), order_type: "take_profit_market" } } : {}),
+    ...(hasSl ? { stop_loss: { stop_price: String(slNum.toFixed(2)), order_type: "stop_market" } } : {})
   });
 }
 
-export async function closePositionMarket(positionId) {
-  return dcxPost("/exchange/v1/derivatives/futures/positions/exit", { id: positionId });
-}
-
-export async function updateOpenPositionTpsl({ positionId, takeProfit, stopLoss }) {
-  return setPositionTpsl({ positionId, takeProfit, stopLoss });
+export async function updateOpenPositionTpsl(params = {}) {
+  let positionId = params.positionId || params.id || params.position_id;
+  if (!positionId && typeof fetchActivePositions === "function") {
+    const raw = await fetchActivePositions().catch(() => null);
+    const list = Array.isArray(raw) ? raw : (raw?.positions || raw?.data || []);
+    const targetPair = String(params.pair || config.coindcxPair || "B-XAU_USDT");
+    const pos = list.find((item) => String(item?.pair || "").includes(targetPair) && Math.abs(Number(item?.active_pos ?? 0)) > 0);
+    positionId = pos?.id || pos?.position_id;
+  }
+  return setPositionTpsl({ ...params, positionId });
 }
 
 export async function waitForPosition(pair = config.coindcxPair, timeoutMs = 8000) {
