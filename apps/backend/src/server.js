@@ -381,7 +381,17 @@ setInterval(async () => {
     if (state.mode === "preview") return;
     if (Date.now() - lastWalletSync < WALLET_SYNC_MS) return;
     lastWalletSync = Date.now();
-    if (typeof syncWalletState === "function") await syncWalletState();
+    const wallets = await fetchFuturesWallets().catch(() => null);
+    if (Array.isArray(wallets)) {
+      const inr = wallets.find((w) => w.currency_short_name === "INR" || w.margin_currency_short_name === "INR");
+      if (inr) {
+        const bal = Number(inr.balance ?? inr.available_balance ?? 0);
+        if (Number.isFinite(bal) && bal >= 0) {
+          state.real.balance = bal;
+          if (typeof io !== "undefined" && io?.emit) io.emit("state", state);
+        }
+      }
+    }
   } catch {}
 }, 5000);
 
