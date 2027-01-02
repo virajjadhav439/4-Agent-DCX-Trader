@@ -330,10 +330,10 @@ async function runRealCycle() {
         // Hard-coded rules:
         // 1. Margin = 10% of INR balance -> dynamic qty matching isolated margin
         // 2. SL variable but capped at <= -25% ROE loss on margin (<= 2.5% total account)
-        // 3. TP variable but floored at >= +37.5% ROE gain on margin AND R:R >= max(1.5, config.minRiskReward)
+        // 3. TP variable but floored at >= +5% ROE gain on margin AND R:R >= max(1.5, config.minRiskReward)
         const MAX_MARGIN_PCT = 0.10;
         const MAX_ROE_LOSS_PCT = 0.25;
-        const MIN_ROE_TP_PCT = 0.375;
+        const MIN_ROE_TP_PCT = 0.05;
         const MIN_RR = Math.max(1.5, Number(config.minRiskReward || 1.5));
 
         const entryPx = Number(techRes.entry || ticker.bid);
@@ -379,7 +379,7 @@ async function runRealCycle() {
         } else {
           techRes.sl = finalSl;
           techRes.tp = finalTp;
-          log("info", `[risk-cap] margin=${marginInr.toFixed(2)} INR (${marginUsdt.toFixed(2)} USDT @ ${lev}x) -> qty=${computedQty} | SL=${finalSl} (<=-25% ROE) | TP=${finalTp} (>=+37.5% ROE) | RR=${finalRr}`);
+          log("info", `[risk-cap] margin=${marginInr.toFixed(2)} INR (${marginUsdt.toFixed(2)} USDT @ ${lev}x) -> qty=${computedQty} | SL=${finalSl} (<=-25% ROE) | TP=${finalTp} (>=+5% ROE) | RR=${finalRr}`);
           const exec = await executeTwoLayerEntry({
             side: isLong ? "buy" : "sell",
             entryPrice: entryPx,
