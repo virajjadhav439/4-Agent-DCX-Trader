@@ -245,6 +245,26 @@ async function runRealCycle() {
     const nyGate = isInExcludedNySession(new Date(), state.sessionHours || { excludeNySession: true, nyStartUtc: 12, nyEndUtc: 20 });
     if (mktGate.closed || nyGate.excluded) {
       const gateReason = mktGate.closed ? `MARKET_CLOSED: ${mktGate.reason}` : `SESSION_EXCLUDED: ${nyGate.reason}`;
+      if (nyGate.excluded && !mktGate.closed && state.tradingEnabled && state.mode === "live") {
+        try {
+          const nyPositions = await fetchActivePositions().catch(() => []);
+          const openPos = Array.isArray(nyPositions)
+            ? nyPositions.filter((pos) => Number(pos?.active_pos ?? pos?.position_size ?? pos?.size ?? 0) !== 0)
+            : [];
+          if (openPos.length > 0) {
+            for (const pos of openPos) {
+              const posId = pos?.id ?? pos?.position_id;
+              if (posId) {
+                await closePositionMarket(posId);
+              }
+            }
+            log("warn", `[ny-handoff] Closed ${openPos.length} open B-XAU_USDT position(s) for NY session handoff`);
+            sendTelegramMessage(`[4-Agent] NY session started — closed ${openPos.length} open B-XAU_USDT position(s) for Standalone-NY.`);
+          }
+        } catch (e) {
+          log("error", `[ny-handoff] Failed closing open position(s): ${e.message}`);
+        }
+      }
       log("info", `[scan] Skipped (${gateReason})`);
       state.real.brief = { ...(state.real.brief || {}), setup: "WAIT", decision: "SKIP", outcome: gateReason, updatedAt: new Date().toISOString() };
       return;
